@@ -90,6 +90,13 @@
         "retryDelaySeconds": 60,
         "sendTimeoutSeconds": 10,
         "batchSize": 10
+      },
+      "requesterProfiles": {
+        "enabled": false,
+        "mode": "incremental",
+        "scopeKey": "lark-app-tenant-ticket-source",
+        "baseId": "app_xxx",
+        "tableId": "tbl_xxx"
       }
     }
   }

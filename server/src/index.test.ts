@@ -51,6 +51,7 @@ describe("index routes", () => {
         "POST /api/lark/auth/h5/signature",
         "GET /api/lark/auth/web/ensure",
         "GET /api/web/profile",
+        "GET /api/web/requester-profiles/:requesterId",
         "GET /weknora/embed-token",
         "GET /api/weknora/embed-token",
         "POST /api/web/acp/permissions/reply",

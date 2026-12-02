@@ -1,0 +1,150 @@
+# 当前提问人画像：数据、API 与手工运行
+
+Octo Server 负责取数、脱敏分析、当前结果保存和月度刷新；DSH 只读取与展示。按用户确认的当前记录设计，仅一张 `requester_profiles` 表，不保存历次运行、历史画像或批次账本。
+
+## 当前记录
+
+唯一键为 `(scope_key, requester_id)`。`scope_key` 是部署明确配置的 Lark 应用/租户及资料范围命名空间，本版对应一张已配置的 Base/Table；姓名不是身份键，提问人也不要求登录 Octo。
+
+当前行保存 `result_json`、覆盖、来源指纹、输入指纹、真实生成时间、资料截止时间、实际模型、方法版本和最近更新状态。成功原子覆盖，失败只更新最近状态并保留有效结果；旧任务不得覆盖新结果。来源撤销、改归属或内容变化时撤下旧结果。当前行还保存最近选中和成功完成的定时月份，用于月度防重和重启恢复；这些值覆盖更新，不形成历史记录。
+
+`result_json` 仅包含：
+
+```text
+schemaVersion: 1
+claims[]: id, kind(communication/needs/behavior), statement, scope?, basis,
+          status, evidenceIds, counterEvidenceIds
+evidence[]: id, ref(Base/Table/Record), ticketTitle, ticketNumber?, kind,
+            role, createdAt?, excerpt, messageId或fieldPath, version, eventKey
+limitations[]: 默认[]，仅程序根据真实资料缺口生成
+```
+
+没有 improvements、历史列表、实时统计或完整聊天。依据自带显示和定位所需的信息，弹窗不依赖历史接口。limitations 仅保留图片/附件未读、讨论缺失或完整性未知、本人原文不足等真实限制；分块、缓存、模型运行过程不进入画像正文。
+
+## 读取接口
+
+```text
+GET /api/web/requester-profiles/:requesterId
+```
+
+需要 Octo Web Session 和平台列表权限。来源由 Server 配置决定，不接收 record/base/table/scope 查询参数，不查询历史或统计，不触发 LLM。配置来源撤销或与记录不匹配时拒绝读取。未生成或已失效、没有有效结果时返回 `404 PROFILE_NOT_FOUND`。
+
+成功响应为 `{ok:true,data}`；data 是当前结果加生成元数据：requesterId、sourceScope、generatedAt、sourceObservedAt、model、methodVersion、coverage、schemaVersion、claims、evidence、limitations、lastUpdate。内部完整来源指纹清单和运行锁不通过接口返回。
+
+DSH 默认使用此接口；原历史与统计 UI 保留，继续使用工作台既有资料。只有显式本地预览可以设置 `requesterProfiles.previewFilePath` 读取私有脱敏 artifact。
+
+## 来源与任务配置
+
+在现有平台同步配置的 `larkBase` 中包含该来源，再添加可选任务配置：
+
+```json
+{
+  "larkBase": [{"baseId":"<base-id>","tableId":"<table-id>"}],
+  "scheduler": {
+    "enabled": false,
+    "tasks": {
+      "requesterProfiles": {
+        "enabled": false,
+        "mode": "incremental",
+        "scopeKey": "<lark-app-and-tenant/source-namespace>",
+        "baseId": "<base-id>",
+        "tableId": "<table-id>"
+      }
+    }
+  }
+}
+```
+
+这是片段，合并到已有配置，不覆盖其他任务。任务默认关闭；配置存在且来源获准时，手工生成和 API 读取仍可使用，不要求先开启调度。
+
+## 分析模式
+
+默认使用 `incremental`。每次根据提问人最近创建的最多 30 张工单重新生成当前画像，不把旧画像拼接成新证据。工单创建或提问时间倒序排列，并以来源复合键打破并列；时间缺失的记录稳定排在末尾，不以同步时间代替。
+
+| 模式 | 输入范围 | 字符预算 | 模型调用 |
+| --- | --- | --- | --- |
+| `incremental`，默认 | 最近最多 30 张工单 | 实际主提示词和证据 JSON 合计最多 120000 字符 | 一次直接生成，无分块汇总 |
+| `full`，显式选择 | 全部已收录历史 | 每块最多 30 张、60000 字符；最终汇总上下文最多 180000 字符 | 分块数加一次最终汇总 |
+
+近期样本超出 120000 字符时，从较旧工单开始整张移除，保留的工单包含其全部已保存文字证据。实际覆盖数和样本范围由程序记录。最新一张工单单独仍超限时直接报错，不截断聊天，也不自动改为分块或全量模式。字符预算不是 token 数量。
+
+手工刷新命令用 `--mode incremental` 或 `--mode full` 选择模式，显式参数优先；未指定时使用任务配置。Worker 同样使用 `scheduler.tasks.requesterProfiles.mode`，配置缺省为 `incremental`。离线 export、analyze、publish 不读取任务配置，未指定模式时使用 `incremental`。分析模式不改变调度开关。
+
+显式全量示例：
+
+```sh
+node dist/scripts/refresh-requester-profiles.js \
+  --config "$RP_CONFIG" --database-env-file "$RP_DATABASE_ENV" \
+  --top 3 --mode full --model --apply
+```
+
+模式、窗口策略和提示词影响结果复用。切换模式后的手工刷新不能把旧模式结果当作输入无变化。保存仍只有一份当前画像；成功覆盖当前结果，失败保留来源仍有效的旧结果。旧工单滑出最近 30 张窗口不等于被删除，来源维护仍核验旧结果实际引用的来源。
+
+## 手工运行一人
+
+从 Octo 根目录执行 `pnpm --dir server build`。后续命令在 `server/` 目录执行，或使用 `pnpm --dir server profile:refresh`。
+
+```sh
+RP_CONFIG=/private/path/platform-sync.json
+RP_DATABASE_ENV=/private/path/database.env
+RP_REQUESTER_ID='<original-requester-id>'
+```
+
+数据库文件包含 `POSTGRES_URI` 或 `DATABASE_URL`。明确传入文件时，数据库及 SSH 连接只使用该文件配置；缺少 URI 直接失败，不回退进程默认库。模型仍沿用 Octo 的 Ticket Summary provider/model 配置，不能通过打印环境文件检查凭证。
+
+默认只读取材料并给出计划，不调用模型、不保存结果或创建画像表：
+
+```sh
+node dist/scripts/refresh-requester-profiles.js \
+  --config "$RP_CONFIG" --database-env-file "$RP_DATABASE_ENV" \
+  --requester-id "$RP_REQUESTER_ID"
+```
+
+需要实际生成并写当前记录时，明确添加 `--model --apply`：
+
+```sh
+node dist/scripts/refresh-requester-profiles.js \
+  --config "$RP_CONFIG" --database-env-file "$RP_DATABASE_ENV" \
+  --requester-id "$RP_REQUESTER_ID" --model --apply
+```
+
+首次应用会确保画像表结构。模型在数据库事务外运行，完成后复验受控来源版本再保存；输入无变化可复用原结果及生成时间。本人角色和独立事件根据来源校验，不由模型填写。工作目录内的中间材料按本轮临时目录处理并清理，不保留业务 run 历史。
+
+模型请求通过现有网络配置。若本机依赖已配置的代理，可在命令前设置 `NODE_USE_ENV_PROXY=1`；实际模型、缓存、结构校验与真实调用分别记录，不能将缓存回放算作新的生成。
+
+## 导入已验证的离线结果
+
+既有 `profile:export`、`profile:analyze`、`profile:publish` 仍用于离线材料准备与显式预览文件校验。各入口默认使用 `incremental`；旧全量分析材料须显式使用 `--mode full`，不能作为近期样本结果导入。新正式存储入口为 `profile:refresh`。导出须显式提供数据库文件、获准 scopes 及单人/TopN（1–49），使用固定只读事务；分析默认仅计划，`--model` 才发送资料。
+
+导入到当前表时，提供同次导出的来源包、Ticket 快照和分析结果。先逐条复核结论与依据，再执行：
+
+```sh
+node dist/scripts/refresh-requester-profiles.js \
+  --config "$RP_CONFIG" --database-env-file "$RP_DATABASE_ENV" \
+  --requester-id "$RP_REQUESTER_ID" --mode full \
+  --source-bundle /private/path/source-bundle.private.json \
+  --snapshot /private/path/tickets.snapshot.private.json \
+  --analysis /private/path/profile-reviewed.private.json
+```
+
+默认只校验文件，0 次模型调用、0 次写入；通过后再添加 `--apply`。默认 `--target source` 必须有原始来源指纹，并在目标数据库重新验证当前工单、讨论和人员归属；旧文件或来源已变化时不能直接覆盖当前结果。
+
+`--target snapshot` 仅供脱敏本地验收，必须显式指定本机隔离库环境文件，不允许远端或 SSH 目标。脱敏快照指纹不能用于正式原始工单。本次旧单人材料没有原始来源指纹，验收只使用此本地模式。
+
+## 手工 TopN 与月度 Top20
+
+手工运行可将上述单人选择换成 `--top N`，N 为 1–49 的整数；例如 `--top 3 --model --apply` 刷新工单数量最多的三位提问人。`--requester-id` 与 `--top` 互斥，0、50、负数、小数及非数字会在取数前拒绝。默认仍只计划，添加 `--model --apply` 才生成并保存；同一来源和生成方法未变化时可复用当前结果。
+
+选人排名统计配置来源内全部未删除历史，分析样本按所选模式单独确定。按原始人员 ID 去重；不受页面状态过滤影响，stale 不等同于删除或当前有效状态。多提问人工单分别计一次，数量相同按稳定身份排序。离线导出同样支持 1–49；导入已有多人的来源包时，`--top N` 按工单数量与稳定身份排序后仅处理前 N 人。每人最多 20 条结论的限制不变。
+
+月度任务在现有 Octo Worker 中运行，时间固定为每月 1 日 01:00、Asia/Shanghai，与宿主机时区无关。启用晚于当月时点或停机后可补跑；生成时默认对每人执行近期单次分析；显式配置 `mode: "full"` 才使用全量流程。首次选择的 Top20 写入当前行最近选中月份，后续本月只恢复这批人员，不因月中排名变化加入新人。最近完成月份防止重复生成，单人失败不阻断其他人；失效维护不触发本月成功人员再次调用模型。
+
+存在明确来源配置且 Worker 运行时，轮询会轻量校验当前已保存结果的工单和讨论版本，取数失败不当作删除。此有效性维护不受月度生成开关影响，不调用模型；来源变化时撤下旧结果，重新生成仍按月度或手工规则。未运行 Worker 的手工场景在刷新时重验来源；API 本身不遍历历史。修改 Worker 运行配置后需重启 Worker；API 的来源配置检查则逐次读取。
+
+## 本轮验证边界
+
+正式数据库的全量运行、部署及任务开启由操作者另行执行。开发验证使用本机隔离 PostgreSQL、合成夹具，以及此前授权下载和分析的一位提问人的脱敏材料；新链路验收不追加模型外发。真实数据、画像、截图和 per-run 报告放开发机忽略目录，不提交到仓库。
+
+v5开发阶段按用户要求未运行验证，不能沿用此前全量版本的通过结果。提交部署阶段的构建、实际运行版本和开关状态单独记录在任务台账，不代表画像生成业务验收。
+
+最新实施与验证边界见[任务台账](../tasks/ai-ticket/2026-12-02-requester-profile-script-validation.md)。

@@ -147,7 +147,32 @@ export async function ensureLarkContactAvatarColumns(db: Kysely<DatabaseSchema>)
   await sql`ALTER TABLE lark_contacts ADD COLUMN IF NOT EXISTS avatar_source_synced_at text`.execute(db);
 }
 
+export async function ensureRequesterProfileSchema(db: Kysely<DatabaseSchema>): Promise<void> {
+  await db.schema.createTable("requester_profiles").ifNotExists()
+    .addColumn("scope_key", "text", c => c.notNull())
+    .addColumn("requester_id", "text", c => c.notNull())
+    .addColumn("base_id", "text", c => c.notNull())
+    .addColumn("table_id", "text", c => c.notNull())
+    .addColumn("result_json", "jsonb")
+    .addColumn("coverage_json", "jsonb")
+    .addColumn("source_manifest_json", "jsonb")
+    .addColumn("input_fingerprint", "text")
+    .addColumn("generated_at", "text")
+    .addColumn("source_observed_at", "text")
+    .addColumn("model", "text")
+    .addColumn("method_version", "text")
+    .addColumn("last_update_status", "text", c => c.notNull())
+    .addColumn("last_attempted_at", "text", c => c.notNull())
+    .addColumn("last_error_code", "text")
+    .addColumn("updated_at", "text", c => c.notNull())
+    .addPrimaryKeyConstraint("requester_profiles_pkey", ["scope_key", "requester_id"])
+    .execute();
+  await sql`ALTER TABLE requester_profiles ADD COLUMN IF NOT EXISTS last_scheduled_period text`.execute(db);
+  await sql`ALTER TABLE requester_profiles ADD COLUMN IF NOT EXISTS last_selected_period text`.execute(db);
+}
+
 export async function ensurePostgresSchema(db: Kysely<DatabaseSchema>): Promise<void> {
+  await ensureRequesterProfileSchema(db);
   await db.schema.createTable("lark_ticket_field_submissions").ifNotExists()
     .addColumn("submission_id", "text", (c) => c.primaryKey())
     .addColumn("master_user_id", "text", (c) => c.notNull())
@@ -1245,6 +1270,7 @@ function isUndefinedColumn(error: unknown, column: string): boolean {
 }
 
 export async function resetPostgresDatabase(db: Kysely<DatabaseSchema>): Promise<void> {
+  await db.schema.dropTable("requester_profiles").ifExists().execute();
   await db.schema.dropTable("lark_ticket_field_submissions").ifExists().execute();
   await sql`DROP TABLE IF EXISTS lark_ticket_done_reactions`.execute(db);
   await sql`DROP TABLE IF EXISTS lark_ticket_done_scans`.execute(db);
