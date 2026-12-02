@@ -132,3 +132,13 @@ Server 42项定向测试通过（refresh service 11、CLI 10、export 13、worke
 正式源仓库为main、71174d6b7a185a1a9231eb84ea42dc9b742d615b，仅有无关任务文档修改，保留。正式PM2进程为octo-server-production和octo-platform-sync-worker-production。沿用既有统一运行包和回退机制，Guide固定5f82c9658aaacc8a615c3f5f56cb46b2263072a2；不使用会改.env的full部署脚本。线上默认配置尚无requesterProfiles，发布不修改配置或手工生成数据。
 
 候选提交、PR、正式构建和激活结果待记录。此前未构建/未提交的说明是开发阶段历史状态，当前以本发布检查点为准。
+
+### 正式发布结果
+
+2026-12-02 18:47 Asia/Shanghai，[PR #197](https://github.com/TenwaysCom/octo/pull/197)已合并并部署。候选0be6ea62fb7f4dfd2898c0f20c6bf5b191ccb9d3，实际发布提交e8d75d9d49f4791ed3ea9784deae7c35277bf555。本机及正式隔离构建通过，正式产物从合并提交构建，507个dist文件，统一产物指纹1c81edf8f342d52ae2410a52d8fc8ee54dbdd0abac58b0fe4c0a0d679a106a37。Guide固定5f82c9658aaacc8a615c3f5f56cb46b2263072a2。
+
+正式API及Worker均online，健康接口status=ok；源码SHA与运行包manifest的octo_sha一致。新运行包e8d75d9-5f82c96已激活，旧71174d6-5f82c96及旧dist保留。复用现有原子发布事务，保持每个运行包自己的source_pr身份；配置、环境文件及外置业务状态未改。正式源码上原有无关任务文档修改保留。
+
+实际配置为requesterProfiles未配置，故没有启动画像生成或维护循环，也没有自动调用模型。DSH读取的来源配置和正式画像生成业务验收尚未完成，TEN-183保持In Progress。本轮未运行测试、正式库全量或真实模型；构建及进程健康不能替代业务验收。
+
+发布证据仅存开发机忽略目录.local/dev-evidence/ten-183/release/，正式回退事务记录在/tmp/octo-ten183-release/。现有事务支持同提交--rollback恢复旧运行包和dist，不回退数据库。cursor-team-kit的deslop/control-cli在当前环境不可用，未声称执行。

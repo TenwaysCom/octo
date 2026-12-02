@@ -1,9 +1,9 @@
 # user-profile-extractor：提炼与增量更新设计
 
-历史设计版本：v3-draft，2026-09-27，对应当时任务 requirement_version=2；当前接入以本文下方 TEN-183 当前实施说明为准，尚未部署。
+历史设计版本：v3-draft，2026-09-27，对应当时任务 requirement_version=2；当前接入以本文下方 TEN-183 当前实施说明为准，部署及验证状态见关联任务。
 任务与验证证据：[双用户验证](../tasks/ai-ticket/2026-09-27-user-profile-extractor.md)。
 
-2026-12-02 接入进展：[TEN-183](../tasks/ai-ticket/2026-12-02-requester-profile-script-validation.md)已完成 Octo Server 当前记录存储、只读接口、生成脚本、月度 Worker 及 DSH 接入的本地实现和单人验证。正式库全量由操作者手工执行，生产尚未部署或启用。脚本用法见[运行说明](requester-profile-scripts.md)。
+2026-12-02 接入进展：[TEN-183](../tasks/ai-ticket/2026-12-02-requester-profile-script-validation.md)已完成 Octo Server 当前记录存储、只读接口、生成脚本、月度 Worker 及 DSH 接入的本地实现和单人验证。正式库全量由操作者手工执行；生产代码已在2026-12-02以e8d75d9部署，画像任务尚未配置，未自动生成。脚本用法见[运行说明](requester-profile-scripts.md)。
 
 ## 当前接入设计（2026-12-02）
 
