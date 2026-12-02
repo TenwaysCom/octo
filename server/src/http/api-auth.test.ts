@@ -100,6 +100,7 @@ describe("api auth middleware", () => {
     const middleware = createApiAuthMiddleware();
     for (const path of [
       "/api/web/profile",
+      "/api/web/requester-profiles/ou_example",
       "/api/lark/auth/h5/start",
       "/api/lark/auth/h5/complete",
       "/api/lark/auth/h5/signature",

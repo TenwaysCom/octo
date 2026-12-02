@@ -1,0 +1,105 @@
+import "dotenv/config";
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+import { parse as parseEnvironment } from "dotenv";
+import { z } from "zod";
+import { createPostgresDatabase, getDefaultPostgresUri, ensureRequesterProfileSchema } from "../adapters/postgres/database.js";
+import { PostgresRequesterProfileStore } from "../adapters/postgres/requester-profile-store.js";
+import { preparePostgresConnection, readDatabaseSshConfig } from "../adapters/postgres/ssh-tunnel.js";
+import { DEFAULT_PLATFORM_SYNC_CONFIG_PATH, readPlatformSyncConfig } from "../config/platform-sync-config.js";
+import { buildCurrentRequesterProfile, semanticSnapshotFingerprint } from "../application/services/requester-profile-refresh.js";
+import { createRequesterProfileRuntime, withRequesterProfileLock } from "../application/services/requester-profile-refresh.factory.js";
+import { requesterProfileTopSchema, REQUESTER_PROFILE_DEFAULT_MODE, requesterProfileAnalysisModeSchema } from "../domain/requester-profile.js";
+import { safeAnalysisCode, validateBundle, prepareRequesterProfileSubject } from "../application/services/requester-profile-analysis.js";
+
+export function requesterProfileDatabaseUri(explicitEnvironment: Record<string, string> | undefined, defaultUri: string | undefined): string {
+  const uri = explicitEnvironment === undefined ? defaultUri : explicitEnvironment.POSTGRES_URI || explicitEnvironment.DATABASE_URL;
+  if (!uri) throw Object.assign(new Error("PROFILE_DATABASE_CONFIG_MISSING"), { code: "PROFILE_DATABASE_CONFIG_MISSING" });
+  return uri;
+}
+
+export function requesterProfileSshConfig(explicitEnvironment: Record<string, string> | undefined) {
+  return readDatabaseSshConfig(explicitEnvironment ?? process.env);
+}
+
+export function assertLocalSnapshotDatabase(uri: string, explicitEnvironment: boolean, sshEnabled = false): void {
+  let local = false;
+  try {
+    const parsed = new URL(uri);
+    const hosts = [parsed.hostname, ...parsed.searchParams.getAll("host"), ...parsed.searchParams.getAll("hostaddr")].filter((host): host is string => !!host);
+    local = ["postgres:", "postgresql:"].includes(parsed.protocol) && hosts.length > 0 && hosts.every(host => (host.startsWith("/") && !host.includes(",") && !host.includes("\0")) || host === "localhost" || host === "[::1]" || host === "::1" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host));
+  } catch { /* Reject malformed or non-local connection strings. */ }
+  if (!explicitEnvironment || sshEnabled || !local) throw Object.assign(new Error("PROFILE_SNAPSHOT_LOCAL_ONLY"), { code: "PROFILE_SNAPSHOT_LOCAL_ONLY" });
+}
+
+export async function refreshRequesterProfilesCli(argv = process.argv.slice(2)) {
+  const { values } = parseArgs({ args: argv, strict: true, options: {
+    config: { type: "string" }, "database-env-file": { type: "string" }, "requester-id": { type: "string" }, top: { type: "string" },
+    "source-bundle": { type: "string" }, snapshot: { type: "string" }, analysis: { type: "string" }, target: { type: "string", default: "source" },
+    mode: { type: "string" }, model: { type: "boolean", default: false }, apply: { type: "boolean", default: false }, help: { type: "boolean", short: "h" },
+  } });
+  if (values.help) {
+    process.stdout.write("node dist/scripts/refresh-requester-profiles.js [--config <json>] [--database-env-file <env>] (--requester-id <id> | --top <1..49>) [--mode incremental|full] [--model --apply]\nImport checked output without calling a model: --source-bundle <json> --snapshot <json> --analysis <json> [--target source|snapshot] [--apply]\nDefault validates/plans only; --apply writes the current record. --model and --apply together permit fresh analysis. Snapshot import is for isolated redacted previews only. No run history is retained.\n");
+    return { status: "help" };
+  }
+  if ((values["requester-id"] !== undefined) === (values.top !== undefined) || values["requester-id"]?.trim() === "") throw Object.assign(new Error("PROFILE_SELECTION_REQUIRED"), { code: "PROFILE_SELECTION_REQUIRED" });
+  const parsedTop = values.top === undefined ? undefined : requesterProfileTopSchema.safeParse(Number(values.top));
+  if (values.top !== undefined && (!/^\d+$/.test(values.top) || !parsedTop?.success)) throw Object.assign(new Error("PROFILE_TOP_INVALID"), { code: "PROFILE_TOP_INVALID" });
+  const top = parsedTop?.success ? parsedTop.data : undefined;
+  const config = await readPlatformSyncConfig(values.config ?? DEFAULT_PLATFORM_SYNC_CONFIG_PATH);
+  const task = config.scheduler.tasks.requesterProfiles;
+  if (!task) throw Object.assign(new Error("PROFILE_NOT_CONFIGURED"), { code: "PROFILE_NOT_CONFIGURED" });
+  const mode = requesterProfileAnalysisModeSchema.parse(values.mode ?? task.mode ?? REQUESTER_PROFILE_DEFAULT_MODE);
+  const scope = { scopeKey: task.scopeKey, baseId: task.baseId, tableId: task.tableId };
+  const target = z.enum(["source", "snapshot"]).parse(values.target);
+  const fileCount = [values["source-bundle"], values.snapshot, values.analysis].filter(Boolean).length;
+  if (fileCount && fileCount !== 3 || fileCount && values.model) throw Object.assign(new Error("PROFILE_IMPORT_ARGUMENTS_INVALID"), { code: "PROFILE_IMPORT_ARGUMENTS_INVALID" });
+  let imported: ReturnType<typeof buildCurrentRequesterProfile>[] | undefined;
+  if (values["source-bundle"] && values.snapshot && values.analysis) {
+    const sourceRaw = await readFile(values["source-bundle"], "utf8"), bundle = validateBundle(JSON.parse(sourceRaw));
+    const snapshot: unknown = JSON.parse(await readFile(values.snapshot, "utf8"));
+    const analysis: unknown = JSON.parse(await readFile(values.analysis, "utf8"));
+    const selected = values["requester-id"] ? bundle.subjects.filter(subject => subject.identity?.userId === values["requester-id"]) : [...bundle.subjects]
+      .sort((a, b) => (b.analysisWindow?.totalTicketCount ?? b.input.tickets.length) - (a.analysisWindow?.totalTicketCount ?? a.input.tickets.length) || JSON.stringify(a.identity ?? a.input.subjectKey).localeCompare(JSON.stringify(b.identity ?? b.input.subjectKey)))
+      .slice(0, top);
+    if (!selected.length) throw Object.assign(new Error("PROFILE_SUBJECT_NOT_FOUND"), { code: "PROFILE_SUBJECT_NOT_FOUND" });
+    imported = selected.map(subject => buildCurrentRequesterProfile({ scope, sourceRaw, snapshot, analysis, subjectKey: subject.input.subjectKey, target, mode }));
+    if (!values.apply) return { status: "validated", selected: imported.length, target, modelCalls: 0, written: 0 };
+  }
+  const environment = values["database-env-file"] ? parseEnvironment(await readFile(values["database-env-file"], "utf8")) : undefined;
+  const uri = requesterProfileDatabaseUri(environment, getDefaultPostgresUri() ?? undefined);
+  if (!uri) throw Object.assign(new Error("PROFILE_DATABASE_CONFIG_MISSING"), { code: "PROFILE_DATABASE_CONFIG_MISSING" });
+  const sshConfig = requesterProfileSshConfig(environment);
+  if (target === "snapshot" && values.apply) assertLocalSnapshotDatabase(uri, environment !== undefined, sshConfig.enabled);
+  const connection = await preparePostgresConnection(uri, { config: sshConfig }), db = createPostgresDatabase(connection.postgresUri);
+  try {
+    if (values.apply) await ensureRequesterProfileSchema(db);
+    if (imported) {
+      const store = new PostgresRequesterProfileStore(db);
+      const runtime = createRequesterProfileRuntime({ db, connectionString: connection.postgresUri, scope });
+      const written = await withRequesterProfileLock(connection.postgresUri, scope.scopeKey, async () => {
+        let count = 0;
+        for (const value of imported ?? []) {
+          if (target === "source") {
+            const fresh = await runtime.readSnapshot(value.requesterId);
+            const subject = fresh.bundle.subjects.find(item => item.identity?.userId === value.requesterId);
+            if (!subject || semanticSnapshotFingerprint(prepareRequesterProfileSubject(subject, fresh.bundle.source, mode)) !== value.inputFingerprint) throw Object.assign(new Error("PROFILE_SOURCE_CHANGED"), { code: "PROFILE_SOURCE_CHANGED" });
+          }
+          if (await store.saveSuccess(value)) count++;
+        }
+        return count;
+      });
+      return { status: written === undefined ? "locked" : "applied", target, selected: imported.length, written: written ?? 0, modelCalls: 0 };
+    }
+    const runtime = createRequesterProfileRuntime({ db, connectionString: connection.postgresUri, scope });
+    const counts = await runtime.refresh({ requesterId: values["requester-id"], top, apply: values.apply, model: values.model, mode });
+    return { status: values.apply ? counts?.failed ? "incomplete" : "applied" : "planned", ...counts };
+  } finally { await db.destroy(); await connection.close(); }
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  refreshRequesterProfilesCli().then(result => { process.stdout.write(JSON.stringify(result) + "\n"); if (result.status === "incomplete") process.exitCode = 1; })
+    .catch(error => { process.stderr.write(JSON.stringify({ status: "failed", errorCode: safeAnalysisCode(error) }) + "\n"); process.exitCode = 1; });
+}

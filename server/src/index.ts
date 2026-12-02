@@ -1,5 +1,6 @@
 import "reflect-metadata";
 import "dotenv/config";
+import { createWebRequesterProfileController } from "./modules/requester-profile/requester-profile.controller.js";
 import { createHash } from "node:crypto";
 import { readPlatformSyncSchedulerConfig, resolveBackgroundTaskConfig } from "./config/platform-sync-config.js";
 import { OdooShBuildRefreshScheduler } from "./application/services/odoo-sh-build-refresh-scheduler.js";
@@ -212,6 +213,7 @@ const getWebOdooDevopsBranchesController = createWebOdooDevopsBranchesController
 const githubClient = process.env.GITHUB_TOKEN ? new GitHubClient({ token: process.env.GITHUB_TOKEN }) : undefined;
 const platformDataService = new PlatformDataService(undefined, odooDevopsBranchesService);
 const listWebPlatformDataController = createWebPlatformDataController({ service: platformDataService });
+const webRequesterProfileController = createWebRequesterProfileController();
 const listWebMeegleSprintHistoryController = createWebMeegleSprintHistoryController({ service: platformDataService });
 const getWebGitHubPullRequestPreviewController = createWebGitHubPullRequestPreviewController({ service: platformDataService });
 const webMeeglePullRequestLinkController = createWebMeeglePullRequestLinkController({
@@ -433,6 +435,10 @@ app.post("/api/web/ssh-public-keys", async (req, res) => {
   res.status(result.statusCode).json(result.body);
 });
 registerWebPlatformSearchRoutes(app);
+app.get("/api/web/requester-profiles/:requesterId", async (req, res) => {
+  const result = await webRequesterProfileController({ cookieHeader: req.headers.cookie, requesterId: req.params.requesterId, query: req.query });
+  res.status(result.statusCode).json(result.body);
+});
 app.get("/api/web/platform-data/lark-tickets", async (req, res) => {
   const result = await listWebPlatformDataController({
     kind: "lark-tickets", cookieHeader: req.headers.cookie, query: req.query,

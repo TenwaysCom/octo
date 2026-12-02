@@ -1,5 +1,6 @@
 import "dotenv/config";
 import { pathToFileURL } from "node:url";
+import { createRequesterProfileWorker } from "../application/services/requester-profile-refresh.factory.js";
 import { PlatformSyncCoordinator } from "../application/services/platform-sync-coordinator.js";
 import { PlatformSyncService } from "../application/services/platform-sync.service.js";
 import { createLarkTicketShadowSummaryService } from "../application/services/lark-ticket-shadow-summary.service.js";
@@ -51,6 +52,8 @@ export async function runPlatformSyncWorker(): Promise<void> {
     configureLocalLarkAuth(larkTokenStore);
 
     const loops: Promise<void>[] = [];
+    const requesterProfiles = createRequesterProfileWorker({ db, connectionString: connection.postgresUri, config });
+    if (requesterProfiles) loops.push(requesterProfiles.run(abortController.signal));
     if (config.scheduler.enabled && config.scheduler.tasks.larkTicketDoneReaction?.enabled) {
       loops.push(createLarkTicketDoneReactionRuntime({ db, config }).run(abortController.signal));
       workerLogger.info({ operation: "lark_ticket_done_reaction", layer: "server", stage: "server.ticket_done.scheduler_started",

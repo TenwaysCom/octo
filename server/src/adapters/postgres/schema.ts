@@ -1,6 +1,15 @@
 import type { Generated } from "kysely";
 
 export interface DatabaseSchema {
+  requester_profiles: {
+    scope_key: string; requester_id: string; base_id: string; table_id: string;
+    result_json: unknown; coverage_json: unknown; source_manifest_json: unknown;
+    input_fingerprint: string | null; generated_at: string | null; source_observed_at: string | null;
+    model: string | null; method_version: string | null;
+    last_update_status: string; last_attempted_at: string; last_error_code: string | null; updated_at: string;
+    last_scheduled_period: string | null;
+    last_selected_period: string | null;
+  };
   lark_ticket_field_submissions: {
     submission_id: string; master_user_id: string; base_url: string;
     base_id: string; table_id: string; record_id: string;

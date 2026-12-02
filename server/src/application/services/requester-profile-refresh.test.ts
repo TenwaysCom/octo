@@ -1,0 +1,149 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { buildRequesterProfileExport } from "../../scripts/export-requester-profiles.js";
+import type { SaveRequesterProfile } from "../../adapters/postgres/requester-profile-store.js";
+import { requesterProfileCurrentSchema, type RequesterProfileLastUpdate } from "../../domain/requester-profile.js";
+import { extractProfile, profileFingerprint } from "../../domain/user-profile-extractor.js";
+import { buildCurrentRequesterProfile, refreshRequesterProfiles, requesterProfileLimitations, semanticSnapshotFingerprint } from "./requester-profile-refresh.js";
+import { validateBundle, type AnalysisRuntime } from "./requester-profile-analysis.js";
+
+const scope = { scopeKey: "synthetic-app-tenant", baseId: "base", tableId: "table" };
+const now = () => new Date("2026-12-02T10:00:00Z");
+function snapshot(ids = ["ou_a", "ou_b"]) {
+  const rows = ids.map((id, index) => ({ base_id: scope.baseId, table_id: scope.tableId, record_id: "record-" + id,
+    title: "Synthetic ticket " + id, fields_json: { requester: [{ id, name: "Person " + id }], responsible: [{ id: "ou_b", name: "Person ou_b" }] },
+    synced_at: "2026-12-01T00:00:00Z", source_updated_at: "2026-11-30T00:00:00Z", created_time: "2026-11-20T00:00:00Z", stale: false,
+    ticket_number: String(index + 1), ticket_status: "New", responsible: "Person ou_b", priority: "P2", issue_type: "Question", detail_description: "Synthetic request",
+    messages_json: { schemaVersion: 1, messages: [{ messageId: "message-" + id, senderType: "user", senderId: id, createdAt: "2026-11-20T00:00:00Z", content: "以后核对异常时请给明细和对比结果。" }] },
+    snapshot_version: 1, thread_id: "thread-" + id, history_complete: true, dirty: false,
+  }));
+  const value = buildRequesterProfileExport({ groups: ids.map(id => ({ base_id: scope.baseId, table_id: scope.tableId, person_id: id, tickets: 1 })), rows,
+    observedAt: "2026-12-01T00:00:00Z", adapters: { requesterFields: ["requester"], responsibleFields: ["responsible"], project: (_, createdAt) => ({ createdAt }), redact: value => value, shadow: () => undefined,
+      prepare: messages => messages.map(message => ({ messageId: message.messageId, text: message.content ?? "", createdAt: message.createdAt })) } });
+  return { bundle: validateBundle(value.bundle), snapshot: value.snapshot };
+}
+function store() {
+  const values = new Map<string, SaveRequesterProfile>(), updates = new Map<string, RequesterProfileLastUpdate>(), scheduled = new Map<string, string>(), selections = new Map<string, string[]>();
+  return {
+    values, updates, scheduled, selections,
+    async getCurrent(_: string, id: string) { const value = values.get(id); return value && requesterProfileCurrentSchema.parse({ ...value.result, requesterId: id, sourceScope: value.sourceScope, coverage: value.coverage, generatedAt: value.generatedAt, sourceObservedAt: value.sourceObservedAt, model: value.model, methodVersion: value.methodVersion, lastUpdate: updates.get(id) }); },
+    async getLatestUpdate(_: string, id: string) { return updates.get(id); }, async getLastScheduledPeriod(_: string, id: string) { return scheduled.get(id); },
+    async getInputFingerprint(_: string, id: string) { return values.get(id)?.inputFingerprint; }, async getSourceManifest(_: string, id: string) { return values.get(id)?.sourceManifest; },
+    async saveSuccess(value: SaveRequesterProfile) { values.set(value.requesterId, value); updates.set(value.requesterId, { status: "succeeded", attemptedAt: value.attemptedAt, errorCode: null }); if (value.scheduledPeriod) scheduled.set(value.requesterId, value.scheduledPeriod); return true; },
+    async saveFailure(value: { requesterId: string; attemptedAt: string; errorCode: string }) { updates.set(value.requesterId, { status: "failed", attemptedAt: value.attemptedAt, errorCode: value.errorCode }); return true; },
+    async invalidate(value: { requesterId: string; attemptedAt: string; errorCode: string }) { values.delete(value.requesterId); updates.set(value.requesterId, { status: "failed", attemptedAt: value.attemptedAt, errorCode: value.errorCode }); return true; },
+    async markSelectedPeriod(value: { period: string; requesterIds: string[] }) { selections.set(value.period, value.requesterIds); }, async getSelectedRequesterIds(_: string, period: string) { return selections.get(period) ?? []; },
+  };
+}
+async function fixture() {
+  const outputDir = await mkdtemp(join(tmpdir(), "requester-profile-refresh-test-")); onTestFinished(() => rm(outputDir, { recursive: true, force: true }));
+  let calls = 0;
+  const runtime: AnalysisRuntime = { provider: "synthetic", configuredModel: "test", runtimeFingerprint: "synthetic-v1", extractor: { extractProfile, profileFingerprint }, client: { async createJsonCompletion() {
+    calls++;
+    return { model: "synthetic-model", content: JSON.stringify({ claims: [{ id: "C1", kind: "communication", statement: "明确表示后续核对异常时希望给出明细与对比结果。", scope: "差异核对", basis: "explicit", status: "supported", evidenceIds: ["T1.M1"], counterEvidenceIds: [] }], limitations: ["模型编造的分块/限制不应进入当前画像"] }) };
+  } } };
+  const deps = { scope, store: store(), outputDir, runtime, now, readSnapshot: async (id?: string, _top?: number) => snapshot(id ? [id] : undefined) };
+  return { deps, calls: () => calls };
+}
+it("publishes the second ranked requester despite changed anonymous labels, using real export/analysis/conversion", async () => {
+  const f = await fixture();
+  const result = await refreshRequesterProfiles(f.deps, { apply: true, model: true });
+  expect(result.succeeded, JSON.stringify([...f.deps.store.updates.values()])).toBe(2); expect(f.calls()).toBe(2);
+  expect(f.deps.store.values.get("ou_b")?.result.evidence[0]).toMatchObject({ ticketTitle: expect.any(String), messageId: "message-ou_b", role: "requester" });
+  expect(f.deps.store.values.get("ou_b")?.result.limitations.join()).toContain("本次观察仅基于最近创建的1张");
+  expect(f.deps.store.values.get("ou_b")?.result.limitations.join()).not.toContain("模型编造");
+});
+it("stable input provenance ignores ranking aliases but changes for source, thread and method inputs", () => {
+  const many = snapshot().bundle.subjects[1], one = snapshot(["ou_b"]).bundle.subjects[0];
+  expect(many.input.subjectKey).not.toBe(one.input.subjectKey);
+  expect(semanticSnapshotFingerprint(many)).toBe(semanticSnapshotFingerprint(one));
+  const altered = structuredClone(one); altered.ticketIndex![0].threadVersion = 2;
+  expect(semanticSnapshotFingerprint(altered)).not.toBe(semanticSnapshotFingerprint(one));
+});
+it("reuses unchanged results and real generation time without new model calls", async () => {
+  const f = await fixture(); await refreshRequesterProfiles(f.deps, { apply: true, model: true });
+  const generatedAt = f.deps.store.values.get("ou_b")?.generatedAt;
+  expect((await refreshRequesterProfiles(f.deps, { apply: true, model: true })).unchanged).toBe(2);
+  expect(f.calls()).toBe(2); expect(f.deps.store.values.get("ou_b")?.generatedAt).toBe(generatedAt);
+});
+it("freezes monthly membership and keeps completed month markers after source invalidation", async () => {
+  const f = await fixture(); const options = { apply: true, model: true, scheduledPeriodStart: "2026-11-30T17:00:00Z" };
+  await refreshRequesterProfiles(f.deps, options);
+  expect(f.deps.store.selections.get("2026-12")).toEqual(["ou_a", "ou_b"]);
+  f.deps.store.values.delete("ou_b");
+  f.deps.readSnapshot = async (id?: string) => snapshot(id ? [id] : ["ou_new", "ou_a"]);
+  const result = await refreshRequesterProfiles(f.deps, options);
+  expect(result.skipped).toBe(2); expect(f.calls()).toBe(2); expect(f.deps.store.values.has("ou_new")).toBe(false);
+});
+it("a fresh month can regenerate a prior invalidated result and select its own Top20", async () => {
+  const f = await fixture(); await refreshRequesterProfiles(f.deps, { apply: true, model: true, scheduledPeriodStart: "2026-10-31T17:00:00Z" });
+  f.deps.store.values.delete("ou_b");
+  const result = await refreshRequesterProfiles(f.deps, { apply: true, model: true, scheduledPeriodStart: "2026-11-30T17:00:00Z" });
+  expect(result.succeeded + result.unchanged).toBe(2); expect(f.deps.store.scheduled.get("ou_b")).toBe("2026-12");
+});
+it("dry-run never calls a model, writes current state or freezes monthly selection", async () => {
+  const f = await fixture(); const result = await refreshRequesterProfiles(f.deps);
+  expect(result.planned).toBe(2); expect(f.calls()).toBe(0); expect(f.deps.store.values.size).toBe(0); expect(f.deps.store.selections.size).toBe(0);
+});
+it("visible limitations distinguish verified gaps from unknown completeness", () => {
+  const subject = snapshot().bundle.subjects[0];
+  expect(requesterProfileLimitations(subject)).toEqual([]);
+  Reflect.deleteProperty(subject.ticketIndex![0], "historyComplete");
+  expect(requesterProfileLimitations(subject).join()).toContain("无法确认");
+  subject.ticketIndex![0].historyComplete = false;
+  expect(requesterProfileLimitations(subject).join()).toContain("尚未同步完整");
+});
+
+it("rechecks unchanged candidates and immediately hides a known changed old source", async () => {
+  const f = await fixture(); await refreshRequesterProfiles(f.deps, { apply: true, model: true });
+  f.deps.readSnapshot = async (id?: string) => {
+    const value = snapshot(id ? [id] : undefined);
+    if (id === "ou_a") value.bundle.subjects[0].ticketIndex![0].sourceFingerprint = "changed-after-initial-snapshot";
+    return value;
+  };
+  const result = await refreshRequesterProfiles(f.deps, { apply: true, model: true, scheduledPeriodStart: "2026-11-30T17:00:00Z" });
+  expect(result.failed).toBe(1); expect(result.unchanged).toBe(1);
+  expect(f.deps.store.values.has("ou_a")).toBe(false);
+  expect(f.deps.store.scheduled.has("ou_a")).toBe(false);
+  expect(f.calls()).toBe(2);
+});
+
+it("isolates a provider failure and preserves the prior valid record", async () => {
+  const f = await fixture(); await refreshRequesterProfiles(f.deps, { apply: true, model: true });
+  const previous = f.deps.store.values.get("ou_a");
+  f.deps.runtime.runtimeFingerprint = "changed-generation-config";
+  const complete = f.deps.runtime.client.createJsonCompletion;
+  let attempts = 0;
+  f.deps.runtime.client.createJsonCompletion = request => {
+    if (attempts++ === 0) throw Object.assign(new Error("sensitive provider text"), { code: "PROVIDER_TIMEOUT" });
+    return complete(request);
+  };
+  const result = await refreshRequesterProfiles(f.deps, { apply: true, model: true });
+  expect(result.failed).toBe(1); expect(result.succeeded).toBe(1);
+  expect(f.deps.store.values.get("ou_a")).toEqual(previous);
+  expect(f.deps.store.updates.get("ou_a")?.status).toBe("failed");
+  expect(JSON.stringify([...f.deps.store.updates])).not.toContain("sensitive provider text");
+});
+
+it("forwards manual Top3 and Top49, while default and monthly selection remain Top20", async () => {
+  const f = await fixture();
+  const ids = Array.from({ length: 49 }, (_, i) => `ou_synthetic_${i}`);
+  const reads: Array<{ id?: string; top?: number }> = [];
+  f.deps.readSnapshot = async (id?: string, top?: number) => { reads.push({ id, top }); return snapshot(id ? [id] : ids.slice(0, top)); };
+  for (const [options, expected] of [[{ top: 3 }, 3], [{ top: 49 }, 49], [{}, 20], [{ top: 49, scheduledPeriodStart: "2026-11-30T17:00:00Z" }, 20]] satisfies Array<[{ top?: number; scheduledPeriodStart?: string }, number]>) {
+    const result = await refreshRequesterProfiles(f.deps, options);
+    expect(result).toMatchObject({ selected: expected, planned: expected, succeeded: 0, failed: 0 });
+    expect(reads.at(-1)).toEqual({ id: undefined, top: expected });
+  }
+  expect(f.calls()).toBe(0); expect(f.deps.store.values.size).toBe(0); expect(f.deps.store.selections.size).toBe(0);
+});
+
+it("rejects invalid manual counts and requester/top combinations before reading sources or stores", async () => {
+  const f = await fixture();
+  const readSnapshot = vi.fn(f.deps.readSnapshot);
+  const getSelectedRequesterIds = vi.spyOn(f.deps.store, "getSelectedRequesterIds");
+  for (const top of [0, -1, 1.5, 50, Number.NaN]) await expect(refreshRequesterProfiles({ ...f.deps, readSnapshot }, { top })).rejects.toThrow();
+  await expect(refreshRequesterProfiles({ ...f.deps, readSnapshot }, { requesterId: "ou_a", top: 3 })).rejects.toMatchObject({ code: "PROFILE_SELECTION_REQUIRED" });
+  expect(readSnapshot).not.toHaveBeenCalled(); expect(getSelectedRequesterIds).not.toHaveBeenCalled();
+});

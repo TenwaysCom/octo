@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
+import { REQUESTER_PROFILE_DEFAULT_MODE, requesterProfileAnalysisModeSchema } from "../domain/requester-profile.js";
 
 export const DEFAULT_PLATFORM_SYNC_CONFIG_PATH = fileURLToPath(
   new URL("../../config/platform-sync.local.json", import.meta.url),
@@ -65,6 +66,14 @@ const messageDeliveryTaskSchema = z.object({
   batchSize: z.number().int().min(1).max(1000).default(10),
 });
 
+export const requesterProfilesTaskSchema = z.object({
+  mode: requesterProfileAnalysisModeSchema.default(REQUESTER_PROFILE_DEFAULT_MODE),
+  enabled: z.boolean().default(false),
+  scopeKey: z.string().trim().min(1).max(200),
+  baseId: z.string().trim().min(1),
+  tableId: z.string().trim().min(1),
+}).strict();
+
 const platformSyncSchedulerSchema = z.object({
   enabled: z.boolean().default(false),
   pollIntervalSeconds: z.number().int().min(5).max(300).default(30),
@@ -80,6 +89,7 @@ const platformSyncSchedulerSchema = z.object({
     meegle: syncTaskToggleSchema.default({ enabled: true }),
     github: syncTaskToggleSchema.default({ enabled: true }),
     shadow: shadowTaskSchema.default({ enabled: false }),
+    requesterProfiles: requesterProfilesTaskSchema.optional(),
     larkThreadTickets: larkThreadTicketsTaskSchema.optional(),
     larkTicketDoneReaction: larkTicketDoneReactionTaskSchema.optional(),
     odooSh: odooShTaskSchema.optional(),
@@ -129,6 +139,10 @@ const platformSyncConfigSchema = z.object({
       code: "custom",
       message: "At least one Meegle, GitHub, or Lark Base target is required",
     });
+  }
+  const requesterProfiles = value.scheduler.tasks.requesterProfiles;
+  if (requesterProfiles && !value.larkBase.some(target => target.baseId === requesterProfiles.baseId && target.tableId === requesterProfiles.tableId)) {
+    context.addIssue({ code: "custom", path: ["scheduler", "tasks", "requesterProfiles"], message: "Requester profiles require an explicitly configured Lark Base target" });
   }
   const task = value.scheduler.tasks.larkThreadTickets;
   if (value.scheduler.tasks.larkTicketDoneReaction?.enabled && value.larkBase.length === 0) {

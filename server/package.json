@@ -33,7 +33,11 @@
     "dev:serve": "nodemon --watch dist --ext js --delay 200ms dist/index.js",
     "kimi-acp:repl": "tsx ./examples/kimi-acp-client/repl.ts",
     "kimi-acp:validate": "tsx ./examples/kimi-acp-client/client.ts",
-    "test": "NODE_OPTIONS=--experimental-sqlite vitest run"
+    "test": "NODE_OPTIONS=--experimental-sqlite vitest run",
+    "profile:export": "node dist/scripts/export-requester-profiles.js",
+    "profile:analyze": "node dist/scripts/analyze-requester-profiles.js",
+    "profile:publish": "node dist/scripts/publish-requester-profiles.js",
+    "profile:refresh": "node dist/scripts/refresh-requester-profiles.js"
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "0.17.1",

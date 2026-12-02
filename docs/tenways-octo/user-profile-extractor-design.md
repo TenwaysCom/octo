@@ -1,7 +1,17 @@
 # user-profile-extractor：提炼与增量更新设计
 
-设计版本：v3-draft，2026-09-27。对应任务 requirement_version=2。状态：设计及验证原型，未部署。
+历史设计版本：v3-draft，2026-09-27，对应当时任务 requirement_version=2；当前接入以本文下方 TEN-183 当前实施说明为准，尚未部署。
 任务与验证证据：[双用户验证](../tasks/ai-ticket/2026-09-27-user-profile-extractor.md)。
+
+2026-12-02 接入进展：[TEN-183](../tasks/ai-ticket/2026-12-02-requester-profile-script-validation.md)已完成 Octo Server 当前记录存储、只读接口、生成脚本、月度 Worker 及 DSH 接入的本地实现和单人验证。正式库全量由操作者手工执行，生产尚未部署或启用。脚本用法见[运行说明](requester-profile-scripts.md)。
+
+## 当前接入设计（2026-12-02）
+
+TEN-183采用用户已确认的单表当前结果方案，详见[当前运行与接口说明](requester-profile-scripts.md)。Octo只保存一份当前成功结果，API仅按requesterId读取；不保存历史run/画像/批次。正式结果为schemaVersion、claims、evidence、可选limitations；不加入improvements。行为类别正式名为behavior，提炼层暂沿用personality内部名，正式存储和展示为behavior。模型日期、计数、角色和资料缺口由程序处理，依据自包含来源显示信息。
+
+本文下方关于profiles/runs/sources、历史revision及增量advisor的内容属于较早方案，不是当前存储/API实施契约；原型验证与设计历史保留用于追溯。近12个月窗口已不采用。v5默认incremental模式，每次只分析最近最多30张工单，完整prompt预算120000字符，一次生成。原全部已收录历史的分块归纳保留为显式full模式。
+
+v5提示词要求仅描述输入样本中的工作互动行为、沟通方式和需求观察。近期样本不代表长期稳定人格；重复模式需要不同独立事件支持，明确表述也要保留适用条件。反例、本人原文角色和引用校验继续生效。增量模式不把旧画像当证据，不追加improvements。
 
 ## 与既有方法的关系
 

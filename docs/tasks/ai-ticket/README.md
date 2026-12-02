@@ -1,5 +1,7 @@
 # AI Ticket Tasks
 
+- [TEN-183：提问人画像脚本与单人验证](2026-12-02-requester-profile-script-validation.md) — done（v5本地实现，未验证）；默认近期30工单/120K字符/单次生成，显式full保留分块全量；手工 --top 1–49与月度Top20不变；按用户要求未运行验证或构建，源码未提交、push或部署。
+
 - [Lark Ticket AI：Hermes Agent AI 页签需求确认](2026-10-21-lark-hermes-answer-tab.md) — done（v6）；Sources Server 实时 / 历史事件及 FE 卡片已接通并部署，定向回归与构建通过；用户确认正文 Inline citation 暂不处理，真实模型 / 完整流程验收未恢复。
 
 - [TEN-144：Lark Shadow Eval / Badcase 标注](2026-10-21-lark-badcase-design.md) — done（v4）；测试部署/迁移与两端业务验收完成，用户确认飞书“测试可用”；评测区和共用表单已精简并更新测试站，49 个 FE 测试入口、6 组 mock 浏览器及 10 组真实部署回归通过，QA 数据已清理。

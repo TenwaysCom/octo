@@ -1,0 +1,134 @@
+---
+title: "TEN-183：当前提问人画像存储、API 与月度刷新"
+module: ai-ticket
+status: in_progress
+requirement_version: 5
+created_on: 2026-12-02
+updated_on: 2026-12-02
+closed_on: null
+owner: TBD
+related:
+  - "https://linear.app/tenways/issue/TEN-183"
+  - "https://github.com/TenwaysCom/octo/issues/196"
+---
+
+# TEN-183：当前提问人画像存储、API 与月度刷新
+
+## 目标
+
+按用户已确认的 v5 设计，在 Octo Server 用单张 requester_profiles 表保存当前提问人画像，提供仅按 requesterId 读取当前结果的接口，接通生成脚本、月度 Worker 与 DSH 现有展示。正式数据库全量验证仍由用户手工执行，本轮不访问正式库、不部署、不在正式环境启用任务。
+
+## 验收标准
+
+- [x] AC1 只有一张画像表，每(scope_key,requester_id)保留一份当前成功结果；原子覆盖、失败保留、并发旧任务不得覆盖新结果，无历史run/batch表。
+- [x] AC2 GET /api/web/requester-profiles/:requesterId 只按原始ID读取，来源由服务端配置；Web session、platformLists及配置来源校验；不接收record/base/table，不查历史、统计或LLM。
+- [x] AC3 result_json仅schemaVersion、claims、evidence、limitations；三类communication/needs/behavior，有原文、角色、独立事件及不同表达校验，依据包含必要工单编号/标题/日期，不依赖历史接口。improvements排除。
+- [x] AC4 limitations可选默认[]，程序根据真实资料缺口生成，去掉分块/缓存/运行过程与通用免责声明；有内容折叠，空时不显示。
+- [x] AC5 手工 --top 接受1–49整数并实际限制选择人数，非法参数在取数前失败；单人/TopN与每月1日01:00 Asia/Shanghai固定Top20任务共用生成服务；默认最近30张工单单次分析，显式full保留全部已收录历史分块分析、原始身份精确匹配、稳定排名、失败隔离、重复运行及重启恢复有测试；配置默认关闭。
+- [x] AC6 DSH生产从Octo API读取当前画像，保留原历史/统计UI；本地私有预览兼容，与新接口当前依据独立展示验证通过。
+- [x] AC7 v3基线：定向测试、编译、本机隔离PostgreSQL和单人既有脱敏分析结果落库/API/DSH读回通过；正式库全量、外发模型、部署及启用分别记录。
+
+- [x] AC8 incremental默认，按创建或提问时间稳定取最近最多30张；实际prompt最多120000字符，超限整票减样，最新单票仍超则0调用失败；一次直接生成，不做汇总；显式full保留旧流程；所有入口及Worker一致，样本范围入程序说明，近期结论不夸大长期行为。
+
+## 背景与范围
+
+2026-12-02 v5补充：默认使用incremental模式，只分析提问人最近30张工单，120000字符预算，一次模型调用直接生成，不做分块汇总。原全量分块流程保留为显式full模式。优化画像提示词，使近期观察有范围、有依据，不夸大为长期特征。月度Top20人数、单当前结果/API及调度默认关闭不变。用户明确不用验证，本轮不运行测试、build、数据库验收或真实模型。
+
+2026-12-02 v4补充：用户要求手工--top支持任意小于50的正整数。CLI、运行服务、SQL LIMIT、导出分组校验和离线导入都应贯彻1–49；每人结论上限20及月度Top20不变。此前手工仅单人或Top20限制被替代，相关选择测试重新验证。
+
+TEN-183 每月更新工单数量Top20提问人的AI画像。用户已验收单表仅当前结果及单GET接口，进一步确认不加入improvements、limitations保留但可选，随后明确授权实施。API不提供历史工单不表示删除DSH既有历史与统计UI；这些资料继续来自现有工作台数据。
+
+## 方案与决策
+
+v5为当前有效方案：一张requester_profiles，result_json仅当前结论及依据，身份与模型/方法/覆盖/来源指纹/最近更新状态随当前行保存。scope_key由服务端应用/租户及配置来源确定；本轮沿用明确单工单表的来源配置，调用方只传requesterId。没有历次run、历史画像或批次账本。生成成功原子upsert，失败只更新最近状态并保留有效结果；Worker运行保护使用数据库锁，不新增队列或历史表。
+
+生成和存储属于Octo Server。DSH仅读取与展示，生产不依赖开发机私有JSON；显式本地预览可兼容既有脱敏artifact。生成模型沿用既有配置；本轮优先用已有单人真实模型输出验证新链路，不追加真实外发调用。默认限制说明从资料完整性生成，不保存模型随意生成的日期/分块诊断。
+
+此前四表/多接口提议已被用户否决；v2脚本/artifact阶段验收仅证明先前链路，不能替代v3数据库/API/Worker验收。v1将生成脚本放在DSH的方案已被替代。旧分析中的改进建议只属评审产物，不进入当前结果。
+
+## 进展记录
+
+| 日期 | 需求版本 | 状态 | 结果与证据 | 未验证边界 / 下一步 |
+| --- | --- | --- | --- | --- |
+| 2026-12-02 | v1 | superseded | 初步整理离线脚本，用户纠正仓库归属 | 生成脚本迁移到 Octo Server |
+| 2026-12-02 | v2 | done | Server 生成链路、64 项定向测试、构建、编译 CLI 合成库只读运行及实际单人读回通过；DSH 重复脚本已删除 | 仅阶段一完成；TEN-183 持久化与月度 Worker 仍待实施 |
+| 2026-12-02 | v3 | done | 单表当前结果、只ID GET、生成与月度Worker、DSH接入完成；Server148+原生PG5及单人当前结果链路通过 | 本地实现验收；正式库全量由用户手工执行，生产未部署/启用 |
+
+## v2 阶段证据（不代表 v3 已完成）
+
+| 类型 | 结果 | 证据 | 边界 |
+| --- | --- | --- | --- |
+| 单测 / 类型检查 | Server 64 项通过，build 通过；DSH 21 项定向测试及 typecheck 通过 | 新契约、分析、导出、发布及既有 extractor 定向回归；Server 源码指纹 `1ba3665269c0780b6f0df0f063f01e192674422661d39c260ac96f47dddf34f2` | 工作区源码，未提交或部署本轮迁移 |
+| SQL / 编译 CLI | 本机隔离 PostgreSQL 合成库通过：2 人、2 工单、7 依据；只读事务、排名、来源、删除、stale、消息角色检查通过 | 开发机忽略目录 `.local/dev-evidence/ten-183/local-sql-validation.private.json` 及 `server-sql-cli-reviewed/` | 非正式库；仅测试夹具 |
+| 真实模型 | 单人 101 工单、1352 条输入依据、429 条本人消息；5 分块 + 汇总 + 改进共 7 次成功调用，返回模型 deepseek-flash | 开发机忽略目录 `.local/dev-evidence/ten-183/single-validation/model-run/` | 使用先前只读下载的脱敏快照，非本轮正式库重读；配置名和实际返回模型分开记录 |
+| Server 迁移回放 | 7 阶段缓存命中，0 次新模型调用；默认仅计划也为 0 次 | `single-validation/server-migration-replay/`、`server-plan-only/` | 回放期间禁用全局模型 fetch；不能视为再次真实生成 |
+| 语义复核 / 发布 | 原始 20 条复核为 19 条，引用 98 条依据；去掉无依据分句、自由日期及重复项；保持实际模型与生成时间 | `single-validation/profile-reviewed.private.json`、`semantic-review.private.json` | Codex 逐条证据复核；原始模型及缓存未覆盖。改进建议原样保留，未纳入此次语义验收或 DSH artifact |
+| DSH 服务与页面 | ready、101 历史、101 来源指纹兼容；重同步、新票、来源变更/撤销、权限拒绝通过。页面 2570 显示 deepseek-flash、复核内容和依据弹窗 | `single-validation/server-dsh-readback.private.json`、`dsh-profile.png`、`dsh-evidence.png` | 本地脱敏预览更新一人，其余两人保持；聊天仍使用本地模拟 |
+| 部署 / 正式库 / 月度任务 | 未执行 | TEN-183 保持 In Progress | 正式库全量由用户手工验证，数据库持久化和 Worker 后续实施 |
+
+独立代码复核发现的三项问题均已修复并覆盖合成回归：原始来源指纹对齐现有 API 未返回 stale 的投影；结构化 at/mentions 的中英文姓名脱敏；发布同时绑定分析时的工单和消息私有索引，拒绝改动后的消息定位、日期和事件。自由文本身份仍需人工复核，不能宣称完全匿名。完整过程证据保存在开发机忽略目录，不提交原始业务资料、画像或过程截图。
+
+## 关联
+
+- [运行说明](../../tenways-octo/requester-profile-scripts.md)
+- [原画像提炼设计](../../tenways-octo/user-profile-extractor-design.md)
+- [TEN-183](https://linear.app/tenways/issue/TEN-183)
+
+## v3 验证
+
+以下为v3基线。v4仅扩大手工选人参数，新增回归和本机人数验证见末尾；不重跑正式库或模型。
+
+| 类型 | 结果 | 证据 | 边界 |
+| --- | --- | --- | --- |
+| Server 定向回归 | 15文件148项通过，build及类型检查通过 | 当前domain/store/controller、analysis/refresh/worker、CLI、config、auth与index定向回归 | 合成夹具及pg-mem；不代表生产运行 |
+| DSH 回归 | 51项画像/控制器/界面/Octo客户端定向通过，扩展native/init检查通过，typecheck/build通过 | 当前API路径、严格DTO、sourceScope权限、404、行为类别、最近更新失败、依据自足及预览兼容 | 本轮浏览器工具未能连接，不声称新的浏览器截图验收 |
+| 原生 PostgreSQL | 5项通过：重复迁移、较早成功/失败/失效拒绝、当前结果覆盖、最近月份与冻结名单保留；真实并发锁拒绝和释放后接管通过 | 本机隔离 ten183_current 库；`current-result/lock-check.private.json` | 只用新建本机库；不访问正式数据库 |
+| 单人当前结果 | 101工单、429本人消息，19结论/98依据从已复核结果转换并保存；行为类型、无improvements、2条程序生成资料限制 | `current-result/acceptance.private.json`、`current-result/current-result.private.json` | 复用此前实际模型的脱敏资料，0次新增模型调用；没有以导入冒充新的生成 |
+| HTTP及DSH读回 | 只ID GET成功；未知404、无登录401、配置来源撤销403、record query400；不返回history/statistics；实际OctoClient和DSH服务读回通过 | `current-result/acceptance.private.json` | 本机HTTP，使用注入的会话身份夹具；非真实生产Lark登录 |
+| 编译CLI | 默认导入只校验0写0模型；显式本地snapshot apply成功；正常plan不建表或改票；显式空dbfile不回退默认库；explicitfile不继承进程SSH | `current-result/cli-acceptance.private.json` | 模型fetch禁用；只本机两个已知隔离库 |
+| Review | 无剩余确定阻塞项；修复排名别名、旧来源fresh复验、月度名单漂移/重复、DB/SSH回退、重复host绕过及临时目录保留 | 当前代码及新增回归 | 只读复核+纯函数复验，过程证据仅开发机本地 |
+| 正式库/发布 | 未执行；源码尚未提交或部署，任务默认关闭 | TEN-183保持In Progress | 用户手工完成正式库全量，后续发布/启用另行验收 |
+
+以上v3证据位于开发机忽略目录 `.local/dev-evidence/ten-183/current-result/`，不提交业务原文、真实画像、原始导出和运行报告。新月度流程的外部模型调用尚未在正式环境执行；现有模型客户端配置沿用，生成协议以合成响应回归验证。
+
+
+## v4 验证
+
+已完成手工 `--top` 1–49 的 CLI、runtime、snapshot reader、SQL LIMIT 与导出分组上限传递；离线导入按工单数和稳定身份排序后截取 N。月度任务仍显式固定 Top20，每人结论上限20不变。
+
+Server 42项定向测试通过（refresh service 11、CLI 10、export 13、worker 4、domain 4），保留此前9项service回归；build通过，最后补充空requester-id互斥校验后未重新build。只读复核未发现剩余TopN实现问题。
+
+用户随后明确“不用验证”，已停止后续验证；49位合成人员、1225张工单的本机夹具仅完成准备，未运行编译CLI/真实SQL人数验收，不作为通过证据。没有新增模型调用、正式库操作、提交、push或部署。
+
+## v5 实施
+
+本地实现完成，按用户要求未运行验证。采用共享纯投影方案，保留全量只读reader供排名和旧来源复核；在生成前统一选近期样本并裁减最旧整票。full保留原分块流程。两个架构候选均指出SQL窗口会增加共同提问人窗口混入与旧来源滑出误撤销问题，故不在SQL层改变取数契约。CLI、Worker、导出/分析/导入/发布共用投影和模式指纹。
+
+吞吐检查点：
+- 阻塞前置：确定近期工单排序、120K预算和模式指纹；无运行验证。
+- 独立工作：两个只读架构候选独立输出，文档与实现文件分开。
+- 共享状态：代码只有一个实现所有者；不改真实数据库或部署配置。
+- 最小拆分：取数/生成/指纹/维护跨文件耦合，由单一实现者负责，避免半迁移。
+
+按用户要求免除本轮运行验证；此前测试结果仅属于此前版本，不能作为v5通过证据。
+
+### v5 完成记录
+
+- 模式集中在RequesterProfileAnalysisMode和共享policy；CLI显式mode优先，未传时手工refresh/Worker采用任务mode，任务默认incremental。离线export/analyze/publish默认incremental。
+- prepareRequesterProfileSubject按真实创建时间及稳定ref选择最近最多30张，保持证据ID和每人精确来源集合。完整应用prompt不超过120000字符，超限移除较旧整票；最新单票仍超则调用前失败。预算说明在UI使用资料容量与实际覆盖的业务表达。
+- incremental只执行single-traits，无分块或最终归纳；full保留原分块和汇总。模式、窗口、策略和提示词进入指纹。旧full报告显式full兼容，裁减样本不能冒充full。
+- 保留全量只读reader作排名、旧来源和原文校验；完整离线snapshot为校验容器，不全量送入incremental模型。窗口外新票/滑出窗口不当作来源撤销。
+- 提示词改为本次样本内工作行为、沟通与需求观察，明确角色、直接依据、独立事件、反例和范围，不推断长期人格，不生成improvements。
+- 单当前表、只ID API、Top1–49、月度Top20和调度默认关闭保留。没有新DB/API字段，实际local配置未改。
+
+已更新直接相关测试源，但未执行测试、build、lint、类型检查、CLI、数据库、模型或浏览器验证。v3/v4通过结果不覆盖v5。源码未提交、push或部署；本轮完成仅指本地源码实现，不是运行验收。
+
+## 发布检查点 · 2026-12-02
+
+用户已授权提交部署。保留此前跳过业务验证的要求，仅执行部署所需构建和上线版本、进程、健康状态确认，不生成画像。
+
+本地Server构建通过。首次构建发现publisher的analysisWindow使用unknown导致类型不兼容，已改为复用受控analysisWindowSchema，重新构建通过。未运行测试或真实模型。
+
+正式源仓库为main、71174d6b7a185a1a9231eb84ea42dc9b742d615b，仅有无关任务文档修改，保留。正式PM2进程为octo-server-production和octo-platform-sync-worker-production。沿用既有统一运行包和回退机制，Guide固定5f82c9658aaacc8a615c3f5f56cb46b2263072a2；不使用会改.env的full部署脚本。线上默认配置尚无requesterProfiles，发布不修改配置或手工生成数据。
+
+候选提交、PR、正式构建和激活结果待记录。此前未构建/未提交的说明是开发阶段历史状态，当前以本发布检查点为准。
