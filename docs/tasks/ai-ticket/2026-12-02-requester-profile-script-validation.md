@@ -139,6 +139,6 @@ Server 42项定向测试通过（refresh service 11、CLI 10、export 13、worke
 
 正式API及Worker均online，健康接口status=ok；源码SHA与运行包manifest的octo_sha一致。新运行包e8d75d9-5f82c96已激活，旧71174d6-5f82c96及旧dist保留。复用现有原子发布事务，保持每个运行包自己的source_pr身份；配置、环境文件及外置业务状态未改。正式源码上原有无关任务文档修改保留。
 
-实际配置为requesterProfiles未配置，故没有启动画像生成或维护循环，也没有自动调用模型。DSH读取的来源配置和正式画像生成业务验收尚未完成，TEN-183保持In Progress。本轮未运行测试、正式库全量或真实模型；构建及进程健康不能替代业务验收。
+实际配置为requesterProfiles未配置，故没有启动画像生成或维护循环，也没有自动调用模型。DSH读取的来源配置和正式画像生成业务验收尚未完成。PR合并后读回Linear状态为Done，保留平台当前状态，业务验收边界在本记录单列。本轮未运行测试、正式库全量或真实模型；构建及进程健康不能替代业务验收。
 
 发布证据仅存开发机忽略目录.local/dev-evidence/ten-183/release/，正式回退事务记录在/tmp/octo-ten183-release/。现有事务支持同提交--rollback恢复旧运行包和dist，不回退数据库。cursor-team-kit的deslop/control-cli在当前环境不可用，未声称执行。
