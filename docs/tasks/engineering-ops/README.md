@@ -1,5 +1,7 @@
 # Engineering Ops Tasks
 
+- [Q&A 架构文档源码复核](2026-12-03-qa-pipelines-documentation.md) — done（文档交付）；更新 Shadow 模型与历史 KCS、Wiki 工作区和 Hermes 审批边界，上游 WeKnora 资料保留为未复核的历史参考。
+
 - [Octo 业务 Wiki 首页草稿](2026-11-25-business-user-wiki.md) — done（初稿交付）；2026-12-03 修复来源链接并复核登记工单的历史生产证据，当前配置与正式发布未重验。
 
 - [重建 Octo 领域知识](2026-11-23-rebuild-domain-knowledge.md)
