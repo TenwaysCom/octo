@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Shadow AI · 下一步怎样判断</title>
+<style>
+:root{--ink:#182b38;--muted:#546977;--paper:#f5f7f8;--line:#d7e1e6;--brand:#185c62;--answer:#176947;--clarify:#865306;--human:#7345a0;--wait:#3f607d;--soft:#e8f1f0;font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;color:var(--ink);background:var(--paper);font-size:15px;line-height:1.65;color-scheme:light}
+*{box-sizing:border-box}body{margin:0}button,select{font:inherit}button,a,select{touch-action:manipulation}button{cursor:pointer}button:focus-visible,a:focus-visible,select:focus-visible,summary:focus-visible{outline:3px solid #e7a638;outline-offset:4px}a{color:var(--brand);text-underline-offset:3px}button{border:1px solid var(--line);background:white;color:var(--ink);padding:10px 15px;border-radius:9px}button:hover{background:#edf4f4}button:disabled{opacity:.45;cursor:default}button.primary{background:var(--brand);color:white;border-color:var(--brand)}h1,h2,h3,p{margin:0}h1{font-size:clamp(30px,4.8vw,52px);line-height:1.2;letter-spacing:-1.5px;font-weight:650}h2{font-size:24px;line-height:1.4}h3{font-size:17px}code{font-family:ui-monospace,SFMono-Regular,monospace;font-size:.85em;overflow-wrap:anywhere}small,.muted{color:var(--muted)}[hidden]{display:none!important}.wrap{max-width:1240px;margin:auto;padding:0 36px}.mast{padding:26px 0;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap}.wordmark{font-size:14px;letter-spacing:2px;font-weight:700}.eyebrow{color:var(--brand);font-size:12px;letter-spacing:2px;font-weight:700}.tag{font-size:12px;border:1px solid var(--line);border-radius:30px;padding:3px 10px;display:inline-block;background:white}.hero{padding:50px 0 28px;max-width:870px}.hero p{font-size:17px;color:var(--muted);margin:20px 0}.formula{font-size:14px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}.formula span{padding:5px 11px;background:var(--soft);border-radius:5px}.formula b{font-weight:400;color:var(--muted)}.legend{display:grid;grid-template-columns:repeat(4,1fr);gap:13px;margin:10px 0 30px}.legend>div{background:white;padding:16px;border-radius:10px;border:1px solid var(--line)}.legend p{font-size:13px;margin-top:8px;color:var(--muted)}.badge{display:inline-flex;align-items:center;gap:6px;font-weight:650;font-size:13px;padding:4px 9px;border-radius:5px;background:color-mix(in srgb,var(--action) 10%,white);color:var(--action)}.answer{--action:var(--answer)}.clarify{--action:var(--clarify)}.human{--action:var(--human)}.wait{--action:var(--wait)}.tabs{display:flex;gap:8px;padding:15px 0;border-bottom:1px solid var(--line);flex-wrap:wrap}.tabs button{background:transparent;border-color:transparent;border-radius:6px}.tabs button[aria-selected="true"]{background:var(--ink);color:white}.panel{padding:28px 0 50px}.section-head{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:18px;flex-wrap:wrap}.section-head p{color:var(--muted);margin-top:7px;max-width:850px}.matrix{width:100%;border-collapse:collapse;table-layout:fixed;background:white}.matrix th{text-align:left;padding:15px 13px;font-size:13px;background:#eaf0f2}.matrix td{vertical-align:top;padding:17px 13px;border-bottom:1px solid var(--line);font-size:13px;overflow-wrap:anywhere}.matrix th:first-child{width:27%}.matrix td strong{display:block;margin-bottom:4px;font-size:15px}.matrix td button{padding:7px 10px;margin-top:12px;font-size:12px}.matrix summary{color:var(--brand);cursor:pointer;margin-top:8px}.subtypes{padding:7px 0;color:var(--muted);font-size:12px}.matrix .column-action{display:block;margin-bottom:5px;font-size:12px;font-weight:650}.callout{border-left:3px solid var(--brand);padding:12px 17px;background:var(--soft);font-size:14px;margin-top:20px}.workspace{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:24px}.box{background:white;border:1px solid var(--line);border-radius:12px;padding:23px;min-width:0}.controlbar{display:flex;gap:12px;align-items:end;flex-wrap:wrap;margin-bottom:22px}.controlbar label{flex:1;min-width:200px}.controlbar label span{display:block;font-size:13px;color:var(--muted);margin-bottom:7px}select{padding:11px;background:white;color:var(--ink);border:1px solid var(--line);border-radius:8px;max-width:100%;width:100%}.intent-meta{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:18px}.messages{display:flex;flex-direction:column;gap:13px;margin-top:20px}.message{padding:13px 15px;background:#f2f5f7;border-radius:8px;max-width:95%}.message.support{align-self:flex-end;background:#eaf3ef}.message.reference{background:#f5f0e8}.message .who{font-size:11px;color:var(--muted);margin-bottom:5px}.message p{font-size:14px;white-space:pre-wrap;overflow-wrap:anywhere}.message mark{background:transparent;color:var(--brand);font-weight:650}.choices{margin-top:22px;padding-top:20px;border-top:1px solid var(--line)}.choices>p{font-size:13px;color:var(--muted);margin-bottom:10px}.choice-list{display:flex;flex-direction:column;gap:9px}.choice-list button{text-align:left;font-size:14px}.choice-list button span{float:right;color:var(--muted);padding-left:8px}.decision-top{display:flex;gap:10px;align-items:center;margin-bottom:12px;flex-wrap:wrap}.decision-top .badge{font-size:17px;padding:6px 12px}.reason{font-size:17px;margin:14px 0 18px}.fields{margin:0}.fields>div{padding:10px 0;border-top:1px solid var(--line);display:grid;grid-template-columns:82px minmax(0,1fr);gap:12px;font-size:13px}.fields dt{color:var(--muted)}.fields dd{margin:0;overflow-wrap:anywhere}.candidate{padding:15px;background:var(--soft);border-radius:8px;margin-top:15px;font-size:14px}.candidate small{display:block;margin-bottom:7px}.flow{list-style:none;padding:0;margin:16px 0 0;display:flex;flex-direction:column}.flow li{display:grid;grid-template-columns:28px 1fr;gap:12px;padding:10px 0;position:relative;color:var(--muted);font-size:13px}.flow .dot{height:25px;width:25px;display:flex;align-items:center;justify-content:center;border:1px solid var(--line);border-radius:50%;background:white;z-index:1;font-size:11px}.flow li:not(:last-child):before{content:"";position:absolute;left:12px;top:33px;bottom:-7px;width:1px;background:var(--line)}.flow li.active{color:var(--ink)}.flow li.active .dot{background:var(--brand);border-color:var(--brand);color:white}.flow small{display:block;color:var(--muted)}.trajectory{display:flex;gap:8px;flex-wrap:wrap;margin:17px 0}.trajectory button{padding:5px 9px;font-size:12px}.trajectory button[aria-current="step"]{border-color:var(--brand)}.json{margin-top:20px}.json summary{font-size:13px;color:var(--brand);cursor:pointer}.json pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;background:#f2f5f7;padding:15px;border-radius:8px}.note{font-size:13px;color:var(--muted);margin:16px 0 0}.rule-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:16px}.rule-card{background:white;border:1px solid var(--line);border-radius:10px;padding:21px}.rule-card h3{margin:12px 0 8px}.rule-card p{font-size:14px;color:var(--muted)}.rule-card .counter{margin-top:12px;padding-top:12px;border-top:1px solid var(--line);font-size:13px}.rule-card:target{outline:3px solid #e7a638;outline-offset:3px}.boundary-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:20px;margin:25px 0}.boundary-grid h3{margin-bottom:8px}.boundary-grid p{font-size:14px;color:var(--muted)}footer{border-top:1px solid var(--line);padding:25px 0 40px;font-size:12px;color:var(--muted)}footer p{margin-top:9px}footer nav{display:flex;gap:16px;flex-wrap:wrap}.nojs{padding:24px;background:#fff0cd}.caption{font-size:12px;color:var(--muted)}
+.lifecycle{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;list-style:none;padding:0;margin:0 0 24px}.lifecycle li{border-top:3px solid var(--line);padding-top:10px;font-size:13px}.lifecycle li.active{border-color:var(--brand);color:var(--brand);font-weight:650}.lifecycle small{display:block;font-weight:400}.wf-buttons{display:flex;flex-wrap:wrap;gap:9px;margin-top:20px}.wf-controls{margin:22px 0}.wf-log{padding-left:21px;font-size:13px;color:var(--muted)}.wf-log li{margin:10px 0}.ticket-preview{margin-top:20px;overflow-wrap:anywhere}.ticket-preview dl{margin-top:12px}.workflow-status{min-height:100px}.outbound{white-space:pre-wrap;overflow-wrap:anywhere}.wf-links{display:flex;gap:12px;flex-wrap:wrap;margin-top:12px}.wf-review{margin:18px 0;padding:15px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}.wf-review strong{display:block;margin-bottom:8px}.workflow-summary{padding:16px 0 0;font-size:14px;color:var(--muted)}
+@media(max-width:850px){.wrap{padding:0 22px}.workspace{grid-template-columns:1fr}.legend{grid-template-columns:repeat(2,1fr)}.matrix,.matrix tbody,.matrix tr,.matrix td{display:block}.matrix thead{display:none}.matrix tr{padding:16px;margin-bottom:15px;border:1px solid var(--line);border-radius:10px}.matrix td{padding:9px 0;border:0;display:grid;grid-template-columns:75px minmax(0,1fr);gap:10px}.matrix td:first-child{display:block;border-bottom:1px solid var(--line);padding-bottom:14px;margin-bottom:6px}.matrix td:not(:first-child):before{content:attr(data-label);font-weight:650;color:var(--muted)}.matrix .column-action{display:none}.boundary-grid{grid-template-columns:1fr}.hero{padding-top:32px}.rule-grid{grid-template-columns:1fr}.box{padding:18px}.lifecycle{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:420px){.wrap{padding:0 15px}.legend{gap:8px}.legend>div{padding:12px}.tabs{gap:3px}.tabs button{padding:10px;font-size:13px}.fields>div{grid-template-columns:65px minmax(0,1fr)}.controlbar label{min-width:100%;flex-basis:100%}.message{max-width:100%}.hero p{font-size:15px}}
+@media print{body{background:white}.tabs,.controlbar,.choices,.trajectory,button{display:none!important}.panel[hidden]{display:block!important}.panel{break-before:page}.box,.rule-card{break-inside:avoid}.wrap{max-width:none;padding:0}.workspace{display:block}.box{margin-bottom:20px}.hero{padding:20px 0}h1{font-size:30px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header class="mast"><div class="wordmark">OCTO / SHADOW AI</div><div><span class="tag">决策设计说明 · 2026.10.28</span> <span class="tag">虚构案例 / 离线可用</span></div></header>
+<section class="hero"><div class="eyebrow">FROM INTENT TO NEXT ACTION</div><h1>理解诉求以后，<br>下一步该做什么？</h1><p>意图告诉你用户想做什么。动作还要结合当前进展、缺少什么、证据是否适用，以及谁有能力完成。选择一种问题，再走一遍对话。</p><div class="formula"><span>intent + subintent</span><b>→</b><span>当前未满足诉求</span><b>→</b><span>进展 / 缺口 / 能力 / 证据</span><b>→</b><span>next action</span></div></section>
+<div class="legend"><div><span class="badge answer">answer · 回答</span><p>有足够依据，能回应主要诉求。</p></div><div><span class="badge clarify">clarify · 追问</span><p>补一项会改变下一步的必要信息。</p></div><div><span class="badge human">human · 人工处理</span><p>需要核查、授权、决策或实际操作。</p></div><div><span class="badge wait">wait · 等待</span><p>有有效等待步骤，或本轮无待答诉求。</p></div></div>
+<div class="workflow-summary">新增流程：问题确认 → Lark Base 建单 / 复用 Ticket → 回传成功确认与 Ticket 链接 → feature / 配置提示用户提审批并关联 → 继续判断下一步。</div>
+<nav class="tabs" role="tablist" aria-label="说明内容"><button type="button" id="tab-matrix" role="tab" aria-controls="panel-matrix" aria-selected="true">01 判断矩阵</button><button type="button" id="tab-workflow" role="tab" aria-controls="panel-workflow" aria-selected="false" tabindex="-1">02 建单与审批</button><button type="button" id="tab-sim" role="tab" aria-controls="panel-sim" aria-selected="false" tabindex="-1">03 对话推演</button><button type="button" id="tab-rules" role="tab" aria-controls="panel-rules" aria-selected="false" tabindex="-1">04 判断依据</button></nav>
+<noscript><div class="nojs">请开启 JavaScript 以查看矩阵、预设对话分支及本页内置教学规则。生产意图提示词可通过页底链接查看。</div></noscript>
+<main>
+<section class="panel" id="panel-workflow" role="tabpanel" aria-labelledby="tab-workflow" hidden>
+<div class="section-head"><div><h2>问题确认后，先建单，再回传确认</h2><p>主问题和期望经用户确认后，创建 Lark Base Ticket；同一 thread 已有关联记录则复用。创建成功以后才回传确认。feature 或配置变更还需提示用户创建审批，并附上 Ticket 链接。</p></div></div>
+<div class="controlbar wf-controls"><label><span>当前已识别的问题类型（切换将重置本段演示）</span><select id="wf-kind" aria-label="建单与审批的问题类型"></select></label><button type="button" id="wf-back">回退一步</button><button type="button" id="wf-reset">重演建单流程</button></div>
+<ol class="lifecycle" id="wf-steps" aria-label="建单与审批进度"></ol>
+<div class="workspace"><section class="box"><h3>本轮流程与用户回复</h3><div class="workflow-status" id="wf-status" aria-live="polite" aria-atomic="true"></div><div class="wf-buttons" id="wf-buttons"></div><ol class="wf-log" id="wf-log" aria-label="本次流程轨迹"></ol></section><section class="box"><h3>回传消息与 Ticket 关联</h3><div id="wf-message"></div><div id="ticket-preview" class="ticket-preview"></div><details class="json"><summary>查看当前流程状态</summary><pre id="wf-json"></pre></details></section></div>
+<div class="callout">审批条件：<code>service_request.new_feature</code>、<code>enhancement</code>、<code>config_change</code>。确认消息提示“请创建审批，并在审批中附上 Ticket 链接”；用户提交后，核对关联对象，再将审批链接写回 Ticket。已有记录不重复建单，已关联审批不重复要求创建。</div>
+<p class="note">仅演示业务流程。页面里的记录、链接、审批和投递状态全部为模拟；示例字段不是实际 Base 字段契约。问题还不清楚时先追问，定位和排查信息可在建单后继续补充。分类或变更范围被纠正时，应重判审批要求；审批规则并不替代真实组织授权。</p>
+</section>
+<section class="panel" id="panel-matrix" role="tabpanel" aria-labelledby="tab-matrix"><div class="section-head"><div><h2>同一种意图，也可能走向不同动作</h2><p>每格是条件说明，不是“意图 → 动作”的固定映射。展开子类型查看各自判断重点，点击“推演此类问题”进入对话。</p></div></div><table class="matrix"><thead><tr><th scope="col">主意图 / 子类型</th><th scope="col">answer 回答</th><th scope="col">clarify 追问</th><th scope="col">human 人工</th><th scope="col">wait 等待</th></tr></thead><tbody id="matrix-body"></tbody></table><div class="callout">单票有多个诉求时，要检查每个尚未满足的事项。不能因为入口已解释，就忽略“仍然无法选择 SKU”；也不能因为其中一项在等待，就把其他待处理事项全部归入 wait。</div></section>
+<section class="panel" id="panel-sim" role="tabpanel" aria-labelledby="tab-sim" hidden><div class="section-head"><div><h2>收到回复，重新判断</h2><p>点击下一条预设消息，看同一问题怎样从追问走向等待、人工或回答。下方分支为教学脚本，不会发送消息或调用模型。</p></div></div><div class="controlbar"><label><span>选择问题类型 / 初始场景</span><select id="scenario" aria-label="选择问题类型"></select></label><button type="button" id="back">上一步</button><button type="button" id="reset">重新开始</button></div><div class="intent-meta" id="intent-meta"></div><div class="workspace"><section class="box"><h3 id="scenario-title"></h3><p class="caption">本次推演已知材料 · M 为消息，K 为示例知识证据</p><div class="messages" id="messages"></div><div class="choices"><p>选择接下来收到或发生的内容</p><div class="choice-list" id="choices"></div></div></section><section class="box" aria-label="本轮决策"><div id="decision" aria-live="polite" aria-atomic="true"></div><details class="json"><summary>查看本轮结构化决策示例</summary><pre id="json-output"></pre></details><h3 style="margin-top:24px">判断路径</h3><p class="caption">每轮先吸收新消息。命中后停止；“后续未走”不代表后续能力已验证。</p><ol class="flow" id="flow"></ol></section></div><p class="note">动作轨迹 · 点击已有轮次可回看并改走其他分支</p><div class="trajectory" id="trajectory"></div><div class="callout" id="lesson"></div></section>
+<section class="panel" id="panel-rules" role="tabpanel" aria-labelledby="tab-rules" hidden><div class="section-head"><div><h2>每个动作，都要有可核对的依据</h2><p>A01、Q01/Q02、H01–H03、W01–W04 是本页内置的教学规则编号，用于解释预设分支；不是生产路由规则，也未经外部标准文件重新验证。演示不属于人工 gold 或真实评测，不证明线上自动回复质量。</p></div></div><div class="rule-grid" id="rule-grid"></div><div class="boundary-grid"><div><h3>分类把握 ≠ 回答许可</h3><p>意图 confidence 只说明分类把握。即使 0.99，也不代表知识适用、执行获授权或答案正确。风险与回复时机另行判断。</p></div><div><h3>等待必须具体</h3><p>记录等谁、等什么、什么事件恢复判断。不根据沉默发明超时或 SLA；新诉求、失败反馈与纠正可以使旧等待失效。</p></div><div><h3>“其他”先作为内部步骤</h3><p>检索知识、刷新上下文、重试属于内部处理；完成后再判四类动作。执行、审批、升级等未来能力需单独定义权限和流程。</p></div></div><div class="callout">材料缺失时先补内部上下文。不能把“没有看到接手记录”写成“确定无人接手”。无法补齐且影响判断时，保留不确定性并交人工核对，不虚构答案或等待事实。</div></section>
+</main>
+<footer><nav><a href="../../server/src/application/services/lark-ticket-shadow-summary.service.ts">当前 Shadow 服务</a><a href="README.md#工单分析与知识">工单分析与知识</a><a href="../../server/src/domain/shadow-summary-prompt.ts">当前意图提示词</a><a href="../tasks/ai-ticket/2026-10-28-shadow-decision-guide.md">交付与验证记录</a></nav><p>范围：意图词表复核于 2026-12-03；answer / clarify / human / wait 及规则编号是本页内置教学设计，不等同于生产 replyAdvice 或实际动作执行。本页只演示候选动作及建单/审批流程，不代表已接入生产路由、创建真实记录、完成授权或发送。所有单号、角色、规则和知识证据均为虚构，不可用于真实业务操作。</p></footer>
+</div>
+<script>
+(() => {
+'use strict';
+const actions={answer:'回答',clarify:'追问',human:'人工处理',wait:'等待'};
+const rules={
+A01:['answer','已有足够依据回应当前主要诉求','诉求清楚，证据足够、适用且没有关键冲突。回答必须覆盖主要请求，不能把猜测、历史方案或计划当成当前事实。','反例：只回答“在哪里查”，遗漏“为什么无法选择”。'],
+Q01:['clarify','主问题不清，先确认想做什么','提出一个用户可回答且会改变下一步的具体问题。不能根据含糊描述猜出唯一诉求；同一有效问题已问未答则等待。','反例：“这个不对”直接判定为某个系统缺陷。'],
+Q02:['clarify','主问题清楚，缺必要用户条件','只补用户能提供、尚未提供且会改变分流或处理的最小信息。不要重新盘问整个问题。','反例：为了拖延人工处理，持续索要与下一步无关的资料。'],
+H01:['human','需要后台或技术事实核查','需要查接口、实际数据、权限现状、性能等；当前没有覆盖本诉求的有效处理或等待步骤。','反例：“请张三看看”被当成“张三已经接手”。'],
+H02:['human','需要授权、业务决策或实际变更','需要真实开权限、调配置、改数据、财务库存操作或开发处理。问答不能代替实际工作。','反例：用户要求开权限，AI 回答了申请流程就宣称完成。'],
+H03:['human','当前规则或系统能力缺可信依据','诉求明确，但缺少可信的当前环境规则、功能或入口依据。只有具体用户条件会改变判断时才追问。','反例：把通用产品知识当成当前定制环境已验证行为。'],
+W01:['wait','必要问题已问出，等待回应','明确等谁、哪项尚未答全的必要条件。已回答、已纠正或不再阻塞的问题不能继续作为等待理由。','反例：用户刚提出核心问题，AI 就说“等用户回答”。'],
+W02:['wait','已有明确接手或处理承诺','可见“我在查 / 我会处理”等承诺，并覆盖当前未解决诉求；记录处理对象与恢复条件。','反例：有人提到负责人、有 Ticket、有历史回复，就视为进行中。'],
+W03:['wait','已有具体操作，等待执行或验证','已提供具体下一步且用户明确会操作，或处理方报告恢复待用户验证。不能据此宣称已恢复。','反例：用户反馈“还是失败”，仍然沿用旧的等待验证。'],
+W04:['wait','本轮没有待答诉求','当前事项已针对性回应，或只是通知、测试、感谢且没有新增请求。waiting_for = no_open_request；不虚构必须验收的任务。','反例：把“谢谢”单独当成业务已恢复或 Ticket 已关闭的证明。']
+};
+const matrix=[
+['access','权限申请','access_request','grant_permission / modify_permission / account_setup / other','问的是申请方法，且有当前适用的流程依据。','缺少会影响权限范围或审批路径的必要条件。','需要真正授予、变更、关闭权限或账户。','必要确认已问出，或授权人明确接手。'],
+['sync','异常排查','troubleshoot','data_inconsistency / integration_sync / workflow_stuck / report_issue / case_lookup / other','已有针对当前实例的可信核查结论，可解释。','缺实例、实际结果或期望值，且影响下一步。','需要查日志、后台现状或真实账实差异。','已有人查，或必要问题已问出待回应。'],
+['how','操作与规则咨询','how_to','usage_guidance / business_rule / where_to_find / other','有当前环境适用的操作或规则依据。','缺环境、对象或流程等必要适用条件。','当前定制规则、入口或功能仍需人工核实。','用户正在尝试，或已有针对性答复且无新诉求。'],
+['bug','系统错误报告','bug_report','configuration_master_data / integration / data_consistency / permission_access / usability_display / reporting / workflow_status / performance / vendor_third_party / regression_change_side_effect / other','有依据解释当前错误与已确认的处理结果。','缺会影响分流或处理的必要复现条件。','需要核实、修复或真实变更；报告不等于定因。','处理人明确排查 / 修复中，或待验证。'],
+['service','服务与变更请求','service_request','new_feature / enhancement / config_change / data_maintenance / product_info_maintenance / other','咨询现有能力或流程，有可信依据。','范围或期望不清，补充后会改变处理。','需要评估、业务决策、配置、数据维护或开发。','已明确接手评估，或等待必要确认。'],
+['follow','进度跟进','follow_up','status_inquiry / reminder / reopen / other','已有可信进展或承诺，可以准确反馈。','无法确定在追问哪一事项，且用户可明确。','新失败推翻旧结论；当前缺有效处理步骤。','现有承诺覆盖当前跟进，且没有新待回应事项。'],
+['confirm','收到或恢复确认','confirmation','confirm_resolved / confirm_received / other','另有需要解释的当前问题时重新识别诉求。','确认对象含糊且确实影响下一步。','新异常或实际操作要求出现时重新分流。','仅确认且无新问题；收到不等于解决。'],
+['escalate','升级与转交','escalation','urgent / complaint / handover / other','有可信进展，可回应当前询问。','升级对象或具体受阻事项不清且影响分流。','明确要求负责人、业务决策或人工介入。','负责人已明确接手，且覆盖升级诉求。'],
+['chatter','寒暄与感谢','chatter','greeting / thanks / smalltalk / other','混有新咨询时，按实际新诉求判断。','存在含糊待办，先确认真实诉求。','同时要求实际变更时，按新诉求分流。','只有寒暄或感谢，没有可见待答事项。'],
+['other','暂未分类','other','unclassified','虽难归类，但具体问题清楚且有依据。','不知道用户要解决什么，先明确主问题。','诉求明确且需要人工；分类不确定不阻碍交接。','无待答诉求，或已有可核对的等待步骤。']
+];
+const subtypeChecks={
+access:{grant_permission:'核对申请对象、权限范围及授权流程；真正授予权限需要人工。',modify_permission:'核对增减范围和既有角色；权限移除也是实际变更。',account_setup:'核对目标环境、账户类型与身份流程；不能由问答宣称开户完成。'},
+sync:{data_inconsistency:'区分实际值、期望值、时间与口径；条件齐全后核查真实数据。',integration_sync:'先定位环境与实例，再核查发送、回传和失败记录。',workflow_stuck:'确认当前步骤、预期动作与可见阻塞；需要现状核查时交人工。',report_issue:'确认报表、筛选口径及实际与预期；入口说明不能代替数据核查。',case_lookup:'定位具体单据；有当前可信状态才回答，不能凭历史快照猜现状。'},
+how:{usage_guidance:'检查操作说明是否适用当前环境、对象与流程前提。',business_rule:'检查当前规则来源与生效范围；模型常识不能补齐定制规则。',where_to_find:'检查入口是否已核对；用户反馈不存在时重新核实适用环境。'},
+bug:{configuration_master_data:'核对配置或主数据事实，区分规则与错误；实际修改需授权。',integration:'核对具体接口、实例及日志；用户报告不能独自证明根因。',data_consistency:'核对源数据、口径与计算链；不能只复述差异就视为已处理。',permission_access:'已有权限却用不了属于现状异常；核查角色与访问条件。',usability_display:'确认页面、显示现象与预期；无法读取的截图不能补成证据。',reporting:'核对原始数据、筛选与计算过程；解释局部不覆盖主要错误。',workflow_status:'核对状态迁移及前置条件；建议登记不等于已经排查。',performance:'需要真实时段、范围与性能事实；错误文本本身不证明高业务风险。',vendor_third_party:'核对外部系统证据与协作是否实际发起；提及供应商不等于已接手。',regression_change_side_effect:'核对变更时间与复现材料；时间相近不能独自证明因果。'},
+service:{new_feature:'明确业务目标与范围，交 Owner 评估；可行性答复不等于开发承诺。',enhancement:'区分现有能力使用问题与新增能力；增强仍需评估和决策。',config_change:'明确适用范围与目标规则，核对批准及实际实施状态。',data_maintenance:'核对具体数据范围和目标变更；真实数据操作不能靠回复完成。',product_info_maintenance:'核对产品范围和期望值，交授权维护人员处理。'},
+follow:{status_inquiry:'必须有当前可信进展才回答；没有新进展不编造进度。',reminder:'重新检查承诺、待回应事项与实际影响；不自行发明超时。',reopen:'新失败或纠正优先于旧恢复报告，重新判断是否需接手。'},
+confirm:{confirm_resolved:'检查是否明确验证恢复，及是否仍有其他未满足诉求。',confirm_received:'只确认收到；结合前文判断仍需等待什么，不能自动判已解决。'},
+escalate:{urgent:'识别实际受阻和明确时限；“紧急”本身不决定风险分级。',complaint:'识别希望采取的处理与未满足事项，避免只安抚而遗漏实质请求。',handover:'核对交接是否实际发起且被接受，推荐人选不能作为等待依据。'},
+chatter:{greeting:'检查前文是否仍有未答请求；不能仅凭末句寒暄归为无事。',thanks:'感谢不单独证明恢复；混有新问题时重判主意图。',smalltalk:'确认确实无工单诉求；不为闲聊虚构待办或验证任务。'},
+other:{unclassified:'先区分主问题不清与仅分类不确定；只为必要的业务缺口提问。'}
+};
+// 每个节点是显式编写的教学判断。不是关键词分类器，不读取真实聊天。
+const m=(id,role,text)=>({id,role,text});
+const n=(rule,reason,evidence,block,resume,candidate,choices=[])=>({rule,reason,evidence,block,resume,candidate,choices});
+const c=(label,to)=>({label,to});
+const scenarios={
+access:{title:'给同事开通库存调整权限',intent:'access_request',sub:'grant_permission',lesson:'“怎样申请”与“请实际开通”是两种工作。即使已解释流程，也不能代替授权；对方明确接手后才进入等待。',nodes:{
+start:{...n('H02','诉求和权限范围已明确，需要授权人批准并实际开通。',['M1'],'缺少授权与实际开通结果','授权人明确接手，或提供已完成的处理结果。','交人工：按权限审批流程处理，并核对实际权限范围。',[c('支持：我来核对审批并处理。','accepted'),c('用户改问：我该从哪里提交申请？','askhow')]),msg:m('M1','用户','请给同事 A 开通 EU 测试环境的库存调整权限，范围是仓库 A。')},
+accepted:{...n('W02','支持已明确接手本次权限申请，等待处理结果。',['M1','M2'],'等待授权人处理','收到开通结果或新的阻塞。','暂不重复询问；等待本次申请的处理反馈。',[c('支持：审批通过，已开通，请重新登录验证。','verify')]),msg:m('M2','支持','我来核对审批并处理这项权限申请。')},
+verify:{...n('W03','有开通报告，但用户尚未验证权限是否生效。',['M3'],'等待申请人验证','用户反馈可用或仍然失败。','等待申请人重新登录后的验证反馈。',[c('用户：已验证，可以操作了。','done'),c('用户：重新登录后还是没有按钮。','failed')]),msg:m('M3','支持','审批通过，权限已开通，请重新登录验证。')},
+done:{...n('W04','用户明确确认操作恢复，当前没有新请求。',['M4'],null,'出现新诉求时重判。','本轮无待答诉求。'),msg:m('M4','用户','已验证，可以操作了。')},
+failed:{...n('H01','实际权限未生效，需要重新核对角色与界面条件；原开通结果不能覆盖新失败。',['M3','M4'],'缺少当前权限与按钮条件核查','支持重新接手，或取得新的核查结果。','交人工核查权限现状与按钮显示条件。'),msg:m('M4','用户','重新登录后还是没有按钮。')},
+askhow:{...n('A01','用户已将本轮请求改为申请方法，示例当前流程资料足以回答；不能声称权限已开通。',['M2','K1'],null,'用户提交申请后，根据审批和接手情况重判。','示例流程：从服务台提交权限申请，填写环境、账号与权限范围。'),msg:m('M2','用户','先不用开了，我该从哪里提交申请？'),knowledge:m('K1','示例知识','已核对的当前流程：权限申请从服务台提交，需填写环境、账号和权限范围。')}
+}},
+sync:{title:'订单没有同步到仓库',intent:'troubleshoot',sub:'integration_sync',lesson:'先补能定位实例的必要信息。问题已经问出就等回复；补齐以后需要后台核查，就交人工，不继续无限追问。',nodes:{
+start:{...n('Q02','同步异常的目的清楚，但缺环境与订单实例，无法定位处理对象。',['M1'],'缺少环境及订单号','用户提供可定位的实例。','请提供发生问题的环境和订单号。',[c('支持已发出这项追问，尚未收到回复','asked'),c('用户：EU 测试环境，订单 DEMO-104。','provided')]),msg:m('M1','用户','订单没有同步到仓库，帮我看看。')},
+asked:{...n('W01','必要问题已实际问出，尚未收到答案；不能再发同一问题。',['M2'],'等待用户提供实例','收到环境及订单号。','等待用户补充，不重复追问。',[c('用户：EU 测试环境，订单 DEMO-104。','provided')]),msg:m('M2','支持','请提供发生问题的环境和订单号。')},
+provided:{...n('H01','已能定位实例，但原因和接口状态需要人工查后台。',['M3'],'缺接口回传记录与失败原因','有人接手，或取得该订单核查结果。','交人工：查这笔订单的回传记录与失败原因。',[c('支持：我正在查这笔订单的接口记录。','investigating')]),msg:m('M3','用户','EU 测试环境，订单 DEMO-104。')},
+investigating:{...n('W02','有明确接手，并且覆盖当前订单同步问题。',['M4'],'等待本次接口核查结果','获得原因、处理结果或新的阻塞。','等待已接手人员反馈核查结果。',[c('支持给出当前订单的核查结果','result'),c('用户新增：同一订单的库存数也不对。','newissue')]),msg:m('M4','支持','我正在查 DEMO-104 的接口记录。')},
+result:{...n('A01','本轮用户明确只询问核查原因，已有当前实例结果可回答；实际修正仍未完成。',['M5','M6'],'实际修正尚未完成','修正结果或新的处理承诺到达后重判。','核查显示仓库编码缺失，导致接口校验失败；目前仍未完成修正。'),history:[m('M5','用户','先告诉我查到的原因，修正暂时另行安排。')],msg:m('M6','支持','已核查 DEMO-104：仓库编码缺失，接口校验失败。目前尚未修正。')},
+newissue:{...n('Q02','新增库存差异不在原接口排查承诺的明确范围内，缺少实际与期望数量。',['M4','M5'],'缺实际数量与期望数量','用户补充数量后，核对是否需追加人工工作。','你看到的库存数量是多少，期望是多少？'),msg:m('M5','用户','另外，同一订单的库存数也不对。')}
+}},
+how:{title:'在哪里下载报表？',intent:'how_to',sub:'where_to_find',lesson:'有适用依据才回答。知识库命中不代表当前环境适用；用户指出环境不同，需要重新核实，不能让用户为知识缺口反复补资料。',nodes:{
+start:{...n('A01','用户环境明确，示例知识已核对该环境入口，可直接回答。',['M1','K1'],null,'用户尝试后的反馈或环境纠正。','示例入口：EU 测试环境 → 报表 → 库存明细 → 导出。',[c('用户：我现在按这个入口试一下。','try'),c('用户纠正：其实是 UK 的定制门户。','unknown')]),msg:m('M1','用户','EU 测试环境在哪里导出库存明细报表？'),knowledge:m('K1','示例知识','当前已核对入口仅适用于 EU 测试环境：报表 → 库存明细 → 导出。不覆盖 UK 定制门户。')},
+try:{...n('W03','用户明确会按具体步骤操作，等待反馈，不重复发送入口。',['M2'],'等待用户尝试','成功反馈、新报错或纠正。','等待本次操作反馈。',[c('用户：下载成功，没有其他问题。','done')]),msg:m('M2','用户','我现在按这个入口试一下。')},
+unknown:{...n('H03','最新纠正使原知识不再适用，UK 定制门户入口缺少可信依据。',['M2','K1'],'缺 UK 门户的当前入口依据','维护人核实当前入口，或取得适用资料。','交人工核实 UK 定制门户入口，不能套用 EU 指引。'),msg:m('M2','用户','我刚才说错了，其实是 UK 的定制门户。')},
+done:{...n('W04','下载成功且用户明确无其他问题，本轮无待答诉求。',['M3'],null,'新诉求出现。','本轮无需追加回复。'),msg:m('M3','用户','下载成功，没有其他问题。')}
+}},
+bug:{title:'报表显示金额错误',intent:'bug_report',sub:'reporting',lesson:'用户说“系统错误”可以帮助分类，但不能证明根因。推荐处理人、建议登记 bug、已有 Ticket 都不等于已开始排查。',nodes:{
+start:{...n('H01','错误报告具体，但尚未核对数据与计算过程，需要人工核查。',['M1'],'缺真实数据及计算路径核查','有人明确接手或提供核查结论。','交人工：核对报表与原单据，区分数据、规则及显示问题。',[c('同事：建议找报表负责人看看。','suggest'),c('支持：我会核对报表和这两张单据。','accepted')]),msg:m('M1','用户','EU 测试报表金额错了：DEMO-A 和 DEMO-B 合计 100，报表显示 200。请排查这个 bug。')},
+suggest:{...n('H01','仅推荐负责人，没有接手证据；尚不能等待某人的结果。',['M1','M2'],'仍需实际核查','负责人明确接手或提供结论。','仍需人工接手，推荐人员不等于处理已启动。',[c('负责人：我来核对报表与两张单据。','accepted')]),msg:m('M2','同事','建议找报表负责人看看，也可以登记一个 bug。')},
+accepted:{...n('W02','处理人明确承诺核查当前报表与实例。',['M3'],'等待报表核查结果','核查结论或处理结果。','等待报表核查，不宣称根因或修复。'),msg:m('M3','支持','我来核对这张报表与 DEMO-A、DEMO-B 两张单据。')}
+}},
+service:{title:'调整采购审批规则',intent:'service_request',sub:'config_change',lesson:'范围不清可以先追问。范围明确后，是否修改仍需要业务决策；可行性解释不等于已审批或已实施。',nodes:{
+start:{...n('Q02','要改审批规则的目的清楚，但适用范围和目标规则缺失，会影响处理。',['M1'],'缺适用范围及目标规则','用户明确范围和期望。','本次要改哪个环境、哪类采购单，以及期望怎样审批？',[c('支持已经发问，等待用户补充','asked'),c('用户明确规则范围','scope')]),msg:m('M1','用户','采购审批规则需要调整。')},
+asked:{...n('W01','必要范围已问出，等待用户补充，不重复索要。',['M2'],'等待业务方明确范围','收到环境、单据范围和期望规则。','等待业务方补充。',[c('用户明确规则范围','scope')]),msg:m('M2','支持','本次要改哪个环境、哪类采购单，以及期望怎样审批？')},
+scope:{...n('H02','范围已明确，需要流程 Owner 评估和批准，再由授权人员变更。',['M3'],'缺业务批准与配置实施','Owner 明确接手评估或提供决策。','交业务 Owner 评估规则，再安排授权变更。',[c('流程 Owner：我来评估并反馈是否批准。','accepted')]),msg:m('M3','用户','仅 EU 测试环境的采购单，新增一层财务审批；先评估是否能改。')},
+accepted:{...n('W02','流程 Owner 已接手可行性与批准评估，等待决策。',['M4'],'等待流程评估结果','批准、拒绝或需要补充的具体条件。','等待评估反馈，不宣称配置已经修改。'),msg:m('M4','支持','我是流程 Owner，我来评估并反馈是否批准。')}
+}},
+follow:{title:'修复后再次报障',intent:'follow_up',sub:'reopen',lesson:'新失败会使旧的恢复确认或等待验证失效。先前的“已修复”不能覆盖当前仍失败的消息。',nodes:{
+start:{...n('H01','用户明确报告修复后仍失败，旧处理报告不再足以支撑等待；需要新一轮核查。',['M1','M2'],'缺针对新失败的有效处理','有人接手新失败，或取得最新核查结果。','交人工重新核对失败；保留已有尝试，避免重复给同一方案。',[c('支持：我重新查这次失败。','accepted'),c('支持提供了最新核查进展','progress')]),history:[m('M1','支持','上次已调整配置，请重新登录验证。')],msg:m('M2','用户','我已经重新登录，还是同样的错误，请重新处理。')},
+accepted:{...n('W02','新的处理承诺明确覆盖本次重新报障。',['M3'],'等待新一轮核查','新的核查或处理结果。','等待本轮核查结果。'),msg:m('M3','支持','我重新查这次登录后的失败，并核对上次调整是否生效。')},
+progress:{...n('A01','用户本轮明确询问最新核查情况，有可信进展可回答；修正工作仍未完成。',['M3','M4'],'修正尚未完成','新的处理承诺或修正结果。','最新核查发现另一个角色仍缺权限；当前尚未完成修正。'),history:[m('M3','用户','这轮先告诉我最新查到了什么，修正稍后安排。')],msg:m('M4','支持','最新核查发现另一个角色仍缺权限；当前尚未完成修正。')}
+}},
+confirm:{title:'“收到”是否等于问题解决？',intent:'confirmation',sub:'confirm_received',lesson:'确认收到只是沟通信号。只有明确验证成功才支持恢复结论；没有新诉求时可不追加回复，但不能擅自关闭问题。',nodes:{
+start:{...n('W03','前文报告恢复并要求验证，“收到”没有提供验证结果，仍等待用户验证。',['M1','M2'],'等待实际验证反馈','用户确认恢复或反馈仍失败。','等待验证反馈，不把“收到”写成已恢复。',[c('用户：我试过了，确实恢复了。','done'),c('用户：我试过了，还是失败。','failed')]),history:[m('M1','支持','配置已调整，请再试一次并确认是否恢复。')],msg:m('M2','用户','收到。')},
+done:{...n('W04','用户明确报告验证成功且无新问题，本轮无待答诉求。',['M3'],null,'新诉求或重新报障。','本轮无需追加问题；不虚构 Ticket 已关闭。'),msg:m('M3','用户','我试过了，确实恢复了，没有其他问题。')},
+failed:{...n('H01','用户验证失败，需要新核查；旧的等待验证已经结束。',['M3'],'缺新的核查和处理','处理人接手或提供最新结论。','交人工核查新失败，不能继续等待同一次验证。'),msg:m('M3','用户','我试过了，还是失败。')}
+}},
+escalate:{title:'要求负责人接手',intent:'escalation',sub:'handover',lesson:'升级请求意味着需要处理责任落实，不代表已经转交。仅凭“紧急”不虚构高风险分数、SLA 或自动升级时限。',nodes:{
+start:{...n('H02','用户明确要求负责人介入，需人工落实交接；尚无接手证据。',['M1'],'缺负责人接手','负责人确认接手当前事项。','交人工落实负责人接手，并依据实际情况反馈。',[c('同事：可以找负责人 B。','suggest'),c('负责人 B：这件事我接手处理。','accepted')]),msg:m('M1','用户','这件事请转负责人处理，很紧急。')},
+suggest:{...n('H02','只是推荐人选，未证明已发起交接或对方接受。',['M2'],'缺真实交接与接手','负责人确认接手。','仍需落实交接，不能说“正在等负责人处理”。',[c('负责人 B：这件事我接手处理。','accepted')]),msg:m('M2','同事','可以找负责人 B。')},
+accepted:{...n('W02','负责人已明确接手当前升级事项。',['M3'],'等待负责人处理反馈','新的结果、阻塞或到达上下文明确的反馈承诺时间。','等待负责人反馈；回复时机另按明确承诺和影响判断。'),msg:m('M3','支持','我是负责人 B，这件事我接手处理。')}
+}},
+chatter:{title:'“谢谢”之后又提出新问题',intent:'chatter',sub:'thanks',lesson:'不能只根据最后一句礼貌用语结束整票。新消息带有实际诉求时，重新识别主意图；部分事项完成不覆盖新工作。',nodes:{
+start:{...n('W04','前文针对性解释已给出，用户仅感谢，没有可见新诉求。',['M1','M2'],null,'出现新问题或操作请求。','本轮无需追加回复；不据此证明业务已恢复。',[c('用户：另外，请帮我修改账户角色。','newrequest'),c('用户：另外，SKU 能查到但仍然无法选择。','partial')]),history:[m('M1','支持','你问的清单入口在产品目录中，本轮已解释查询位置。')],msg:m('M2','用户','谢谢，了解了。')},
+newrequest:{...n('H02','新消息提出实际角色变更，主意图应改为权限变更；不能继续按感谢处理。',['M3'],'缺授权与实际角色变更','授权人员接手或提供处理结果。','交授权人员处理角色变更。'),intent:'access_request',sub:'modify_permission',msg:m('M3','用户','另外，请把这个测试账号的旧采购审批角色移除。')},
+partial:{...n('H01','查询入口解释只解决了一个子项；SKU 不能选择仍需核对当前数据与权限。',['M3'],'缺不可选原因核查','有人接手，或提供该 SKU 的核查结论。','交人工核查 SKU 不能选择的原因，不能只重复目录入口。'),intent:'troubleshoot',sub:'workflow_stuck',msg:m('M3','用户','另外，DEMO-SKU 能查到，但在这张 EU 测试采购单 DEMO-P 中仍无法选择，请核查。')}
+}},
+other:{title:'“这个不对”到底指什么？',intent:'other',sub:'unclassified',lesson:'主问题不清先澄清目的。分类难不代表一定要追问；目的已经清楚且需要人工时，可以先交接，不为分类本身增加问题。',nodes:{
+start:{...n('Q01','没有足够信息识别具体问题与期望，先明确主问题。',['M1'],'不知道需要解决什么','用户说明对象、现象或期望动作。','你指的是哪个页面或业务事项，哪里与预期不一致？',[c('支持已发出这项问题，尚未回复','asked'),c('用户：这笔单据实际数量与期望数量不一致','clear')]),msg:m('M1','用户','这个不对，帮忙看看。')},
+asked:{...n('W01','主问题已具体问出，当前等待用户明确诉求。',['M2'],'等待用户明确主问题','收到具体问题或期望。','等待用户回复，不重复发问。',[c('用户说明数量差异','clear')]),msg:m('M2','支持','你指的是哪个页面或业务事项，哪里与预期不一致？')},
+clear:{...n('H01','现在问题已明确，需核对单据与实际数量，不必为了补分类继续追问。',['M3'],'缺单据与实物记录核查','处理人接手或取得核查结果。','交人工核对该单据数量差异。'),intent:'troubleshoot',sub:'data_inconsistency',msg:m('M3','用户','EU 测试单据 DEMO-Q 显示已收 10 件，仓库确认只收了 8 件，请核对。')}
+}}
+};
+const $=id=>document.getElementById(id);
+const escape=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const badge=a=>`<span class="badge ${a}">${a} · ${actions[a]}</span>`;
+let selected='sync',trail=['start'];
+function tab(name,focus=false){document.querySelectorAll('[role="tab"]').forEach(b=>{const on=b.id==='tab-'+name;b.setAttribute('aria-selected',String(on));b.tabIndex=on?0:-1;if(on&&focus)b.focus();});document.querySelectorAll('[role="tabpanel"]').forEach(p=>p.hidden=p.id!=='panel-'+name);}
+document.querySelectorAll('[role="tab"]').forEach((b,i,all)=>{b.addEventListener('click',()=>tab(b.id.slice(4)));b.addEventListener('keydown',e=>{let j;if(e.key==='ArrowRight')j=(i+1)%all.length;if(e.key==='ArrowLeft')j=(i-1+all.length)%all.length;if(e.key==='Home')j=0;if(e.key==='End')j=all.length-1;if(j!==undefined){e.preventDefault();tab(all[j].id.slice(4),true);}});});
+$('matrix-body').innerHTML=matrix.map(r=>`<tr><td><strong>${escape(r[1])}</strong><code>${r[2]}</code><details><summary>子类型与判断重点</summary><div class="subtypes">${r[3].split(' / ').map(sub=>`<p style="margin:10px 0"><code>${escape(sub)}</code><br>${escape(subtypeChecks[r[0]][sub]||'保留原始诉求，不为凑分类创造新子类型；依据真实缺口和进展决定动作。')}</p>`).join('')}</div></details><button type="button" data-scenario="${r[0]}">推演此类问题 →</button></td>${r.slice(4).map((v,i)=>`<td data-label="${['回答','追问','人工','等待'][i]}"><div><span class="column-action">${['ANSWER','CLARIFY','HUMAN','WAIT'][i]}</span>${escape(v)}</div></td>`).join('')}</tr>`).join('');
+$('scenario').innerHTML=matrix.map(r=>`<option value="${r[0]}">${escape(r[1])} · ${escape(scenarios[r[0]].title)}</option>`).join('');
+$('rule-grid').innerHTML=Object.entries(rules).map(([id,r])=>`<article class="rule-card" id="rule-${id}"><div class="decision-top">${badge(r[0])}<code>${id}</code></div><h3>${escape(r[1])}</h3><p>${escape(r[2])}</p><div class="counter">${escape(r[3])}</div></article>`).join('');
+function choose(id){selected=id;trail=['start'];$('scenario').value=id;render();}
+document.querySelectorAll('[data-scenario]').forEach(b=>b.addEventListener('click',()=>{choose(b.dataset.scenario);tab('sim');$('scenario').focus();}));
+$('scenario').addEventListener('change',e=>choose(e.target.value));
+$('reset').addEventListener('click',()=>{trail=['start'];render();});
+$('back').addEventListener('click',()=>{if(trail.length>1){trail.pop();render();}});
+function render(){
+const s=scenarios[selected],node=s.nodes[trail.at(-1)],r=rules[node.rule],action=r[0];
+const seen=new Map();for(const id of trail){const v=s.nodes[id];for(const msg of [...(v.history||[]),...(v.msg?[v.msg]:[]),...(v.knowledge?[v.knowledge]:[])])seen.set(msg.id,msg);}
+$('scenario-title').textContent=s.title;
+$('intent-meta').innerHTML=`<span class="tag">intentType: ${escape(node.intent||s.intent)}</span><span class="tag">intentSubtype: ${escape(node.sub||s.sub)}</span><span class="tag">第 ${trail.length} 轮材料</span>`;
+$('messages').innerHTML=[...seen.values()].map(msg=>`<div class="message ${msg.role==='支持'?'support':msg.id.startsWith('K')?'reference':''}"><div class="who">${msg.id} · ${escape(msg.role)}</div><p>${node.evidence.includes(msg.id)?'<mark>依据</mark> · ':''}${escape(msg.text)}</p></div>`).join('');
+$('choices').innerHTML=node.choices.length?node.choices.map((choice,i)=>`<button type="button" data-choice="${i}">${escape(choice.label)}<span aria-hidden="true">→</span></button>`).join(''):'<p class="muted">本分支演示结束。可以回看已有轮次，或重新选择一种问题。</p>';
+$('choices').querySelectorAll('button').forEach(b=>b.addEventListener('click',()=>{trail.push(node.choices[Number(b.dataset.choice)].to);render();}));
+const evidence=node.evidence.map(id=>`${id}：${seen.get(id)?.text||'未找到证据'}`).join('\n');
+const waiting=action!=='wait'?'不适用':node.rule==='W04'?'no_open_request · 本轮无待答诉求':node.rule==='W01'?'用户 · 等待必要补充':node.rule==='W02'?'已接手处理人 · 等待处理结果':'用户 · 等待执行 / 验证反馈';
+$('decision').innerHTML=`<div class="decision-top">${badge(action)}<button type="button" id="open-rule">${node.rule} · 查看规则</button></div><p class="reason">${escape(node.reason)}</p><dl class="fields"><div><dt>消息依据</dt><dd style="white-space:pre-wrap">${escape(evidence)}</dd></div><div><dt>阻塞条件</dt><dd>${escape(node.block||'当前无回答所需的阻塞条件。')}</dd></div><div><dt>等待对象</dt><dd>${escape(waiting)}</dd></div><div><dt>恢复判断</dt><dd>${escape(node.resume)}</dd></div></dl><div class="candidate"><small>${action==='answer'?'候选回答':action==='clarify'?'候选追问':action==='human'?'人工工作说明':'本轮建议'} · 仅演示</small>${escape(node.candidate)}</div>`;
+$('open-rule').addEventListener('click',()=>{tab('rules');$('rule-'+node.rule).scrollIntoView({block:'center'});});
+const stages=[['本轮无待答诉求？','仅确认 / 感谢也要结合前文，不推定业务恢复。'],['有覆盖当前诉求的有效等待？','问题已问、明确接手或具体操作待验证。'],['缺用户可补充的必要信息？','补充会改变判断，且不是重复提问。'],['需要人工核查、决策或操作？','包括当前规则缺依据，不能用常识补全。'],['证据足够覆盖主要诉求？','当前适用，无关键冲突；有用且有边界地回答。']];
+const hit=node.rule==='W04'?0:action==='wait'?1:action==='clarify'?2:action==='human'?3:4;
+$('flow').innerHTML=stages.map((st,i)=>`<li class="${i===hit?'active':''}"><span class="dot">${i<hit?'✓':i===hit?'→':'·'}</span><div>${st[0]}<small>${i<hit?'未命中，继续':i===hit?'命中 '+node.rule+' → '+action:'后续未走'} · ${st[1]}</small></div></li>`).join('');
+$('trajectory').innerHTML=trail.map((id,i)=>`<button type="button" data-turn="${i}" ${i===trail.length-1?'aria-current="step"':''}>${i+1} · ${actions[rules[s.nodes[id].rule][0]]} / ${s.nodes[id].rule}</button>`).join('<span aria-hidden="true">→</span>');
+$('trajectory').querySelectorAll('button').forEach(b=>b.addEventListener('click',()=>{trail=trail.slice(0,Number(b.dataset.turn)+1);render();}));
+$('lesson').innerHTML=escape(s.lesson)+'<p style="margin-top:12px"><button type="button" id="open-workflow">查看此问题的建单与审批流程 →</button></p>';$('back').disabled=trail.length===1;
+$('open-workflow').addEventListener('click',()=>{startWorkflow((node.intent||s.intent)+'/'+(node.sub||s.sub));tab('workflow');$('wf-kind').focus();});
+$('json-output').textContent=JSON.stringify({action,rule_id:node.rule,intent:{type:node.intent||s.intent,subtype:node.sub||s.sub},rationale:node.reason,evidence_ids:node.evidence,blocking_conditions:node.block?[node.block]:[],resume_conditions:[node.resume],waiting_for:action==='wait'?waiting:null,next_question:action==='clarify'?node.candidate:null,required_human_work:action==='human'?node.candidate:null,answer_boundary:action==='answer'?'仅限示例已知证据；不宣称未执行的修正已完成。':null,mode:'scripted_teaching_example'},null,2);
+}
+// 工单与审批是明确的业务步骤；不是第五种对话动作。所有结果均由演示按钮提供。
+const demoTicketUrl='https://example.invalid/lark-base/ticket/DEMO-104';
+const demoApprovalUrl='https://example.invalid/approval/DEMO-AP-104';
+const approvalSubtypes=new Set(['new_feature','enhancement','config_change']);
+let workflow,workflowHistory=[];
+function requiresApproval(kind){const [type,sub]=kind.split('/');return type==='service_request'&&approvalSubtypes.has(sub);}
+function startWorkflow(kind){workflow={kind,stage:'unconfirmed',record:false,existing:false,ack:'not_sent',approval:'not_requested',events:[]};workflowHistory=[];$('wf-kind').value=kind;renderWorkflow();}
+function advanceWorkflow(stage,label,updates={}){workflowHistory.push({...workflow,events:[...workflow.events]});workflow={...workflow,...updates,stage,events:[...workflow.events,label]};renderWorkflow();}
+function workflowView(){
+const required=requiresApproval(workflow.kind);
+const views={
+unconfirmed:[0,'等待问题确认','先向用户复述主问题与期望，得到确认后建单。此时不能声称 Ticket 已创建。','clarify','确认目的，不要求先完成排查。',[
+['用户确认：问题与期望描述正确。','create_ready','用户已确认主问题与期望。'],['用户：还不对，我要先重新说明。','unclear','用户纠正了问题理解，重新确认。']]],
+unclear:[0,'主问题仍不清楚','先澄清具体问题与期望，暂不创建不准确的 Ticket。','clarify','Q01：先确认要解决什么。',[
+['用户补充并确认：这次描述正确。','create_ready','用户补充并确认了修订后的诉求。']]],
+create_ready:[1,'已确认，准备建单 / 查重','问题已确认；先检查同一来源 thread 是否已有 Ticket。没有则在 Lark Base 创建记录，定位资料可后续补充。',null,'已有同一 thread 记录就复用。',[
+['未查到已有记录，开始模拟创建','creating','同一 thread 未找到 Ticket，开始模拟创建。'],['查到同一 thread 已有 Ticket，复用','created','查到已有 DEMO-104，复用同一 Ticket。',{record:true,existing:true}]]],
+creating:[1,'正在模拟创建 Lark Base 记录','等待明确创建结果。创建请求发出、返回中或界面有草稿，都不能算创建成功。',null,'成功结果必须包含可定位的记录与 Ticket 链接。',[
+['模拟：创建成功，返回记录和链接','created','创建成功，取得 DEMO-104 记录和 Ticket 链接。',{record:true,existing:false}],['模拟：明确创建失败','create_failed','创建明确失败，未取得 Ticket。'],['模拟：请求超时，结果未知','create_unknown','创建请求结果未知，先核对是否落库。']]],
+create_failed:[1,'创建失败，尚未回传成功确认','保留已确认诉求，提示建单失败并重试或交人工。不能向用户说“已建单”。', 'human','需要处理建单错误；本轮没有 Ticket 成功证据。',[
+['问题已处理，重试同一事项的创建','creating','对同一事项重试创建，不改变来源关联。']]],
+create_unknown:[1,'创建结果未知，先核对记录','不要盲目重复创建，也不要回传成功确认。先按同一 thread 的关联核对，确定是否已有记录。','human','需核对创建结果，避免重复 Ticket。',[
+['核对：已创建，找到同一 Ticket','created','核对找到 DEMO-104，复用该记录。',{record:true,existing:true}],['核对：明确没有创建，可再次尝试','create_ready','已核实没有落库，可以重新创建。'],['仍无法确认，交人工核对','create_hold','创建结果仍不明，保留现场交人工核对。']]],
+create_hold:[1,'等待人工核对建单结果','尚不能认定已建单；也没有可依据的已接手承诺，需人工完成核对。','human','不重复创建，不发送成功确认。',[
+['人工查到同一 Ticket，可继续','created','人工核对找到同一 DEMO-104。',{record:true,existing:true}]]],
+created:[2,workflow.existing?'已有 Ticket 已关联，准备回传确认':'Ticket 创建成功，准备回传确认','已取得记录与链接。下方为待回传的确认文案；模拟投递成功后，才显示“已回传”。',null,required?'确认文案同时提示用户创建审批，并在审批中附 Ticket 链接。':'本次类型不触发 feature / 配置的审批提示。',[
+['模拟：确认消息投递成功','ack_sent','成功回传 Ticket 确认消息'+(required?'，并提示用户创建审批、附 Ticket 链接。':'。'),{ack:'sent',approval:required?'awaiting_submission':'not_required'}],['模拟：确认消息明确发送失败','ack_failed','确认消息发送失败；Ticket 仍保留，不重复建单。',{ack:'failed'}],['模拟：发送结果未知','ack_unknown','确认消息投递结果未知，先核对目标 thread。',{ack:'unknown'}]]],
+ack_failed:[2,'Ticket 已有，确认消息尚未送达','记录已创建，但确认消息明确发送失败。处理投递问题后重试这条消息，不能重新建单。','human','重试消息投递，不重复创建 Ticket。',[
+['模拟：重试确认消息，投递成功','ack_sent','重试同一确认消息投递成功'+(required?'，审批提示同时送达。':'。'),{ack:'sent',approval:required?'awaiting_submission':'not_required'}]]],
+ack_unknown:[2,'投递结果未知，先核对消息','不要直接重发或声称已回传。核对该 Ticket 的确认消息是否已经发到正确 thread。','human','确认消息回读后再继续。',[
+['核对：确认消息已送达','ack_sent','核对确认消息已送达正确 thread。',{ack:'sent',approval:required?'awaiting_submission':'not_required'}],['核对：明确未发送，回到待回传','created','核对消息未发送，可重试确认消息。',{ack:'not_sent'}]]],
+ack_sent:required?[3,'确认与审批提示已回传，等待用户提交审批','用户需要自己创建审批，在审批正文中引用 Ticket 链接。提示已经发出，但不能据此认定审批已创建或批准。','wait','W01：等待用户提交审批并提供审批链接。',[
+['用户：已提交，这是审批链接（模拟）','approval_verify','用户提供审批 DEMO-AP-104 链接，待核对。',{approval:'unverified'}],['用户：我已经提交了（未提供链接）','approval_missing_link','用户仅口头报告已提交，尚缺可核对审批链接。',{approval:'reported_without_link'}],['用户：暂时还未提交','approval_wait','用户确认审批尚未提交，继续等待。']]]:[4,'成功确认已回传，继续处理原问题','本类型不属于 feature / 配置的审批条件。继续按当前诉求、证据与能力判断四类动作；建单确认不替代主要问题的回答或处理。',null,'建单完成不代表问题已解决。',[
+['查看后续四类动作推演','routed','建单与确认完成，返回主要诉求判断。']]],
+approval_wait:[3,'等待用户创建审批','已有明确审批提示，用户尚未提交；不重复建单，也不虚构审批在流转。','wait','W01：等待用户提交必要的审批材料。',[
+['用户提交审批并提供链接（模拟）','approval_verify','用户提供审批链接，进入核对。',{approval:'unverified'}]]],
+approval_missing_link:[3,'需要补充可核对的审批链接','请用户提供审批链接，并确认审批中包含当前 Ticket 链接；不重复要求用户创建第二个审批。','clarify','Q02：本次只补用于核对和关联的审批链接。',[
+['模拟：已发出补链接问题，等待回复','approval_link_wait','已向用户请求审批链接，等待回复。'],['用户提供审批链接（模拟）','approval_verify','用户补齐审批链接，进入核对。',{approval:'unverified'}]]],
+approval_link_wait:[3,'补链接问题已发出，等待回复','同一个必要问题已经问出；当前等待用户提供链接，不重复追问或重复建审批。','wait','W01：等待审批链接。',[
+['用户提供审批链接（模拟）','approval_verify','用户补齐审批链接，进入核对。',{approval:'unverified'}]]],
+approval_verify:[3,'核对审批与 Ticket 是否为同一事项','链接到达不等于关联完成。核对审批事项、当前 Ticket 链接及审批状态，再把审批链接关联回 Ticket。',null,'关联成功和审批批准是两件事。',[
+['模拟：同一事项，链接核对及关联成功','approval_linked','确认审批引用 DEMO-104，并将审批链接关联回该 Ticket。',{approval:'linked_pending'}],['模拟：核对通过，但关联写回失败','approval_link_failed','同一事项核对通过，审批链接写回 Ticket 失败。',{approval:'association_failed'}],['模拟：链接属于另一事项 / 缺 Ticket 引用','approval_missing_link','关联对象不匹配，请提供正确审批并补上 Ticket 引用。',{approval:'mismatch'}]]],
+approval_link_failed:[3,'审批链接尚未成功关联 Ticket','保留已有审批，修复关联写回并重试；不能声称已经关联，也不要让用户再创建一张审批。','human','需要处理 Ticket 关联写回失败。',[
+['模拟：重试关联成功','approval_linked','重试将现有审批链接关联回 DEMO-104 成功。',{approval:'linked_pending'}]]],
+approval_linked:[3,'审批与 Ticket 已关联，等待审批结果','审批内引用当前 Ticket，Ticket 内关联该审批链接。当前状态为待审批；不能开始宣称变更已执行。','wait','等待已有审批的明确结果；不是继续等待用户重复提交。',[
+['模拟：审批已通过，交授权人员安排实施','approved','审批状态已核对为通过，待授权人员安排实施。',{approval:'approved'}]]],
+approved:[4,'审批通过，仍需实际处理','审批通过仅满足业务前提。feature / 配置仍需要授权人员评估和实际实施；不得发送“功能已上线 / 配置已生效”。','human','H02：交授权人员安排真实变更。',[]],
+routed:[4,'建单与确认结束，回到问题判断','根据后续消息继续判断 answer / clarify / human / wait；已有 Ticket 会继续复用。',null,'建单、回传确认不证明问题已解决。',[]]
+};
+return views[workflow.stage];
+}
+function renderWorkflow(){
+const v=workflowView(),required=requiresApproval(workflow.kind),[type,sub]=workflow.kind.split('/');
+const [step,title,description,action,basis,buttons]=v;
+$('wf-steps').innerHTML=['问题确认','建单 / 复用','回传确认','审批与关联','继续处理'].map((label,i)=>`<li class="${i===step?'active':''}" ${i===step?'aria-current="step"':''}>${i+1}. ${label}<small>${i===3?(workflow.approval==='approved'?'审批已通过':workflow.approval==='linked_pending'?'已关联，待审批结果':required?'需用户提交并关联审批':'本类不触发审批提示'):i<step?'已进入后续步骤':i===step?'当前步骤':'待进入'}</small></li>`).join('');
+$('wf-status').innerHTML=`<div class="decision-top" style="margin-top:18px">${action?badge(action):'<span class="tag">业务流程步骤</span>'}<code>${escape(workflow.stage)}</code></div><h3 style="margin-top:12px">${escape(title)}</h3><p style="margin-top:12px">${escape(description)}</p><div class="wf-review"><strong>当前判断依据</strong>${escape(basis)}</div>`;
+$('wf-buttons').innerHTML=buttons.map((b,i)=>`<button type="button" data-wf-choice="${i}">${escape(b[0])}</button>`).join('');
+$('wf-buttons').querySelectorAll('button').forEach(b=>b.addEventListener('click',()=>{const next=buttons[Number(b.dataset.wfChoice)];advanceWorkflow(next[1],next[2],next[3]||{});}));
+$('wf-log').innerHTML=workflow.events.map(event=>`<li>${escape(event)}</li>`).join('');
+const confirmation=workflow.record?`你的问题已${workflow.existing?'关联现有':'创建'} Ticket DEMO-104。\nTicket 链接：${demoTicketUrl}\n${required?'本请求属于 feature / 配置变更，请创建审批，并在审批正文中附上此 Ticket 链接。提交后请提供审批链接，以便关联回 Ticket。审批通过后再安排授权人员处理。':'我们将基于后续信息继续判断并处理此问题。'}`:null;
+$('wf-message').innerHTML=confirmation?`<div class="candidate"><small>${workflow.ack==='sent'?'确认消息已回传（模拟）':workflow.ack==='unknown'?'确认消息投递结果未知（模拟）':'确认消息待回传（模拟）'}</small><p class="outbound">${escape(confirmation)}</p><div class="wf-links"><a href="#ticket-preview">查看关联的 Ticket 示例 ↓</a></div></div>`:'<p class="note">尚未取得 Ticket 成功结果，不生成“已建单”的确认文案。</p>';
+const linked=['linked_pending','approved'].includes(workflow.approval);
+$('ticket-preview').innerHTML=`<h3>Ticket 记录预览 · 示例</h3><dl class="fields"><div><dt>记录状态</dt><dd>${workflow.record?'DEMO-104 · '+(workflow.existing?'复用已有记录':'已创建'):workflow.stage==='create_unknown'||workflow.stage==='create_hold'?'结果未知，待核对':'尚未创建'}</dd></div><div><dt>问题类型</dt><dd><code>${escape(type+'.'+sub)}</code></dd></div><div><dt>创建内容</dt><dd>已确认的主问题、期望、来源 thread 与现有证据；不足的排查信息后续补。</dd></div><div><dt>Ticket 链接</dt><dd>${workflow.record?escape(demoTicketUrl):'尚未取得'}</dd></div><div><dt>审批要求</dt><dd>${required?'提示用户创建审批，审批中附上当前 Ticket 链接。':'本类型不触发此处的 feature / 配置审批提示。'}</dd></div><div><dt>审批链接</dt><dd>${linked?escape(demoApprovalUrl):'尚未成功关联'}</dd></div><div><dt>审批状态</dt><dd>${escape(workflow.approval)}</dd></div></dl>${linked?'<p class="note">审批正文引用 Ticket DEMO-104；该 Ticket 反向关联审批 DEMO-AP-104。</p>':''}<p class="caption">example.invalid 是占位地址；实施时必须使用实际 Base 记录链接和审批链接，不由模型猜写。</p>`;
+$('wf-json').textContent=JSON.stringify({workflow_step:workflow.stage,problem_confirmed:!['unconfirmed','unclear'].includes(workflow.stage),intent_type:type,intent_subtype:sub,ticket_created_or_reused:workflow.record,ticket_link:workflow.record?demoTicketUrl:null,confirmation_delivery:workflow.ack,approval_required:required,approval_status:workflow.approval,approval_link:linked?demoApprovalUrl:null,dialogue_action:action,mode:'scripted_teaching_example'},null,2);
+$('wf-back').disabled=workflowHistory.length===0;
+}
+$('wf-kind').innerHTML=matrix.map(row=>`<optgroup label="${escape(row[1])}">${row[3].split(' / ').map(sub=>`<option value="${row[2]+'/'+sub}">${escape(row[2]+'.'+sub)}</option>`).join('')}</optgroup>`).join('');
+$('wf-kind').addEventListener('change',e=>startWorkflow(e.target.value));
+$('wf-reset').addEventListener('click',()=>startWorkflow(workflow.kind));
+$('wf-back').addEventListener('click',()=>{if(workflowHistory.length){workflow=workflowHistory.pop();renderWorkflow();}});
+startWorkflow('service_request/config_change');
+choose(selected);
+const initialPanel=location.hash.slice(1);
+if(['matrix','workflow','sim','rules'].includes(initialPanel))tab(initialPanel);
+})();
+</script>
+</body>
+</html>

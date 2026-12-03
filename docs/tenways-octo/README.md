@@ -46,6 +46,8 @@ Octo 把 IT 支持、研发执行和交付信息放进同一工作台。Lark Bas
 
 [Ticket KCS 更新与使用设计](ticket-kcs-update-and-use-design.md)是逐票编辑、版本和使用记录的提案。相关数据表、编辑界面和使用反馈闭环仍属设计范围。
 
+[Shadow AI 判断矩阵与交互说明](shadow-ai-decision-guide.html)提供离线教学演示，覆盖意图、四动作和建单/审批分支；案例和流程均为预设模拟，不代表生产路由或平台执行。
+
 ## 进一步查阅
 
 - DSH 工作台的历史基线见[接入设计](23-dsh-ticket-workbench-integration-design.md)和[方案与选型比较](24-ticket-ai-workbench-options-and-comparison.md)，保留 2026-10-30 至 11-04 的提案和决策；后续实现与验证以其中链接的专项任务为准。
