@@ -199,4 +199,14 @@ Server 42项定向测试通过（refresh service 11、CLI 10、export 13、worke
 
 用户报告逐人重跑前六条快速返回 applied，授权修复。只读诊断确认这六人的最近尝试仍是上一轮且没有新结果；pg_try_advisory_lock 未获锁返回 undefined，被常规 CLI 当成成功。后两人实际成功，另一个人因 PROFILE_REPETITION_UNSUPPORTED 整人失败，属于独立的证据校验问题。
 
-本次修复让手工生成及应用离线结果等待既有来源锁，Worker 和来源有效性维护保留非阻塞轮询。缺失处理结果不得报告 applied；只在拿锁后执行模型与写入。沿用同一张表和现有命令，不增加失败者模式、模型重试或逐条过滤。目标是发布锁修复并单次重跑明确的六位提问人，自动生成保持关闭。本机定向回归20项、临时隔离原生PostgreSQL争锁与异常释放2项、Server tsc --noEmit通过。修复前同组回归7项失败，修复后通过；原生测试集群已停止。过程日志仅存开发机忽略目录 .local/dev-evidence/ten-183/lock-wait-fix/。尚未调用模型；实际发布 SHA 和六人当前记录读回待补。
+本次修复让手工生成及应用离线结果等待既有来源锁，Worker 和来源有效性维护保留非阻塞轮询。缺失处理结果不得报告 applied；只在拿锁后执行模型与写入。沿用同一张表和现有命令，不增加失败者模式、模型重试或逐条过滤。目标是发布锁修复并单次重跑明确的六位提问人，自动生成保持关闭。本机定向回归20项、临时隔离原生PostgreSQL争锁与异常释放2项、Server tsc --noEmit通过。修复前同组回归7项失败，修复后通过；原生测试集群已停止。过程日志仅存开发机忽略目录 .local/dev-evidence/ten-183/lock-wait-fix/。该候选阶段尚未调用模型；实际发布和六人读回见下节。
+
+## 2026-12-03 锁修复正式发布及六人重跑
+
+[PR #199](https://github.com/TenwaysCom/octo/pull/199)已合并，正式运行提交为6e17d830798334047010377e734a40a7afc01747。最终合并树与已复核候选完全一致；独立review PASS、定向20项和原生PG2项通过，正式隔离目录对该合并SHA编译通过。统一运行包6e17d83-5f82c96已激活，源码与manifest均读回相同SHA，API/Worker online、健康200/ok，真实Node仍为v26.8.1。Guide仍为5f82c9658aaacc8a615c3f5f56cb46b2263072a2，包版本0.12.2，旧ddc8d3e运行包及dist保留回退。测试环境未更新。
+
+画像配置仍incremental、enabled=false。用户指定的六人于15:10–15:12 Asia/Shanghai各手工执行一次，均selected=1、skipped=0，当前记录的尝试时间全部更新；1人生成并保存成功，实际模型glm-5.3-flash；5人返回incomplete/退出码1，当前last_error_code均为PROFILE_ROLE_UNVERIFIED，未写入新画像。没有额外自动修复或模型重试。
+
+安全日志确认五次都发生于claim_validation的evidenceIds：行为/沟通观察含不符合“本人原始消息”要求的引用。代码追踪未发现增量投影、ID映射或身份来源串位；现有日志不保存原文，不能确认每条具体属于工单字段、他人回复或未知身份材料。锁冲突误报已修复并完成实际执行读回；这五份画像的模型引用质量仍未解决，不能宣称六人全部生成成功。保留整人校验，不逐条过滤、不降级发布。
+
+发布、回退、只读状态及受控诊断证据仅存开发机忽略目录 .local/dev-evidence/ten-183/lock-wait-fix/；正式事务目录为/tmp/octo-ten183-lock-wait-release/。没有发布业务原文或真实ID。本地main原有未发布文档提交和未跟踪配置未纳入PR199。
