@@ -48,6 +48,7 @@ Octo 把 IT 支持、研发执行和交付信息放进同一工作台。Lark Bas
 
 ## 进一步查阅
 
+- DSH 工作台的历史基线见[接入设计](23-dsh-ticket-workbench-integration-design.md)和[方案与选型比较](24-ticket-ai-workbench-options-and-comparison.md)，保留 2026-10-30 至 11-04 的提案和决策；后续实现与验证以其中链接的专项任务为准。
 - 工程规则、当前技术对象与错误契约见 [AI Dev 入口](../ai-dev/README.md)和[技术对象生命周期](../ai-dev/lifecycle/current-system-technical-objects.md)。任务目标、进展与各环境验证记录见[任务台账](../tasks/README.md)。
 - 集成设计见 [Meegle Adapter](09-meegle-adapter-design.md)、[Meegle 认证桥](10-meegle-auth-bridge-design.md)、[身份设计](18-user-identity-design.md)和[数据与安全设计](06-data-security.md)。
 - 插件和服务端设计基线见[总体架构](04-architecture.md)、[详细架构](21-system-architecture-detailed.md)、[插件消息协议](11-extension-message-and-api-schema.md)、[字段与状态机](12-field-schema-and-state-machine.md)和[代码结构](13-code-structure-and-validation-design.md)。调用接口时以[路由注册](../../server/src/index.ts)与[路由测试](../../server/src/index.test.ts)为准。

@@ -1,5 +1,7 @@
 # AI Ticket Tasks
 
+- [工单工作台 DSH 历史设计与选型](2026-10-30-dsh-ticket-workbench-design.md) — done（设计交付）；保留 2026-10-30 至 11-04 基线与 Q1–Q13 决策，2026-12-03 补后续外部插件入口；不作为当前实现或部署清单。
+
 - [TEN-183：提问人画像脚本与单人验证](2026-12-02-requester-profile-script-validation.md) — in_progress（v6后端已部署，待手工业务运行）；PR #198 / ddc8d3e已上线，构建及健康通过，自动生成仍关闭；具体错误分类及behavior统一生效于新版，未新增失败者模式或逐条过滤，未重跑历史失败者。
 
 - [Lark Ticket AI：Hermes Agent AI 页签需求确认](2026-10-21-lark-hermes-answer-tab.md) — done（v6）；Sources Server 实时 / 历史事件及 FE 卡片已接通并部署，定向回归与构建通过；用户确认正文 Inline citation 暂不处理，真实模型 / 完整流程验收未恢复。
