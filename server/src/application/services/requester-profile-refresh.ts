@@ -126,6 +126,7 @@ export async function refreshRequesterProfiles(deps: RefreshRequesterProfileDeps
     if (period && options.apply) await deps.store.markSelectedPeriod({ scopeKey: deps.scope.scopeKey, sourceScope: { baseId: deps.scope.baseId, tableId: deps.scope.tableId }, requesterIds: jobs.map(job => job.requesterId), period, attemptedAt: now().toISOString() });
   }
   const counts = { selected: jobs.length, succeeded: 0, unchanged: 0, failed: 0, skipped: 0, planned: 0 };
+  const errors: Array<{ requesterId: string; stage: RequesterProfileStage; errorCode: string }> = [];
   for (const job of jobs) {
     if (!options.apply) { counts.planned++; continue; }
     if (period && await deps.store.getLastScheduledPeriod(deps.scope.scopeKey, job.requesterId) === period) { counts.skipped++; continue; }
@@ -204,8 +205,9 @@ export async function refreshRequesterProfiles(deps: RefreshRequesterProfileDeps
         logger.error({ ...logContext, ...saveDiagnostic, originalErrorCode: diagnostic.errorCode }, "REQUESTER_PROFILE_FAILURE_SAVE_FAILED");
         throw new RequesterProfileError(saveDiagnostic);
       }
+      errors.push({ requesterId: job.requesterId, stage: diagnostic.stage, errorCode: diagnostic.errorCode });
       counts.failed++;
     }
   }
-  return counts;
+  return { ...counts, errors };
 }

@@ -110,10 +110,18 @@ it("breaks offline ticket-count ties by identity and permits Top49 with fewer av
 
 it("requests waiting for normal manual refresh and reports actual counters", async () => {
   const args = await checkedImportFixture();
-  const counts = { selected: 1, succeeded: 1, unchanged: 0, failed: 0, skipped: 0, planned: 0 };
+  const counts = { selected: 1, succeeded: 1, unchanged: 0, failed: 0, skipped: 0, planned: 0, errors: [] };
   cliMocks.refresh.mockResolvedValueOnce(counts);
   await expect(refreshRequesterProfilesCli(["--config", args[3], "--requester-id", "ou_a", "--apply"])).resolves.toEqual({ status: "applied", ...counts });
   expect(cliMocks.refresh).toHaveBeenLastCalledWith(expect.objectContaining({ requesterId: "ou_a", apply: true }), expect.objectContaining({ mode: "wait", onWait: expect.any(Function) }));
+});
+
+it("passes requester failure codes through the incomplete CLI result", async () => {
+  const args = await checkedImportFixture();
+  const counts = { selected: 3, succeeded: 1, unchanged: 0, failed: 2, skipped: 0, planned: 0,
+    errors: [{ requesterId: "ou_a", stage: "model_request", errorCode: "ZCODE_TIMEOUT" }, { requesterId: "ou_c", stage: "json_parse", errorCode: "PROFILE_JSON_INVALID" }] };
+  cliMocks.refresh.mockResolvedValueOnce(counts);
+  await expect(refreshRequesterProfilesCli(["--config", args[3], "--top", "3", "--model", "--apply"])).resolves.toEqual({ status: "incomplete", ...counts });
 });
 
 it("never reports a missing normal result as applied or planned", async () => {
