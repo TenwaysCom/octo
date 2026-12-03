@@ -28,7 +28,7 @@ function subject(count = 3): AnalysisSubject {
   };
 }
 function claim(patch: Partial<ProfileOutput["claims"][number]> = {}): ProfileOutput["claims"][number] {
-  return { id: "C1", kind: "needs", statement: "在流程改进中多次要求减少重复录入。", scope: "合成独立流程改进事件", basis: "repeated", status: "supported", evidenceIds: ["E1", "E2"], counterEvidenceIds: [], ...patch };
+  return { id: "C1", kind: "needs", summary: "流程改进减少重复录入", statement: "在流程改进中多次要求减少重复录入。", scope: "合成独立流程改进事件", basis: "repeated", status: "supported", evidenceIds: ["E1", "E2"], counterEvidenceIds: [], ...patch };
 }
 const traits = (claims: ProfileOutput["claims"]): ProfileOutput => ({ claims, limitations: [] });
 const source: AnalysisSource = { label: "synthetic", observedAt: "2026-12-01", latestSyncedAt: "2026-09-13", limitations: ["历史快照"] };
@@ -66,6 +66,20 @@ describe("requester profile analysis", () => {
     expect(chunks).toHaveLength(4);
     expect(chunks.flatMap(chunk => chunk.evidence)).toHaveLength(4);
     expect(() => chunkProfileInput(value, { ...DEFAULT_LIMITS, maxChunkChars: 10 })).toThrow("SINGLE_TICKET_EXCEEDS_CHUNK_BUDGET");
+  });
+
+  it("splits full chunks when the rendered per-kind citation lists exceed the prompt allowance", () => {
+    const value = input(2);
+    value.evidence = value.tickets.flatMap(ticket => Array.from({ length: 180 }, (_, i) => ({
+      id: ticket.key + ".M" + String(i).padStart(3, "0") + "x".repeat(32), ticketKey: ticket.key,
+      kind: "message" as const, role: "requester" as const, text: "x", version: "v1",
+    })));
+    expect(JSON.stringify(value).length).toBeLessThan(DEFAULT_LIMITS.maxChunkChars);
+    expect(renderProfilePrompt(value).length).toBeGreaterThan(DEFAULT_LIMITS.maxChunkChars + 10_000);
+    const chunks = chunkProfileInput(value);
+    expect(chunks).toHaveLength(2);
+    expect(chunks.flatMap(chunk => chunk.evidence)).toEqual(value.evidence);
+    expect(chunks.every(chunk => renderProfilePrompt(chunk).length <= DEFAULT_LIMITS.maxChunkChars + 10_000)).toBe(true);
   });
 
   it("selects the latest 30 whole tickets by creation time and keeps all private indexes aligned", () => {
@@ -173,9 +187,12 @@ describe("requester profile analysis", () => {
   it("retains every candidate and all cited support/counter evidence in reduce", () => {
     const value = input(67), candidates = consolidationCandidates([traits([claim()]), traits([claim()])]);
     expect(candidates[0].id).not.toBe(candidates[1].id);
-    expect(finalContext(value, candidates)).toContain('"id":"E67"');
+    expect(renderProfilePrompt(value, finalContext(value, candidates))).toContain('"id":"E67"');
+    expect(finalContext(value, candidates)).not.toContain('"id":"E67"');
     expect(finalContext(value, candidates)).toContain("chunk-2:C1");
-    expect(() => finalContext(value, candidates, 10)).toThrow("FINAL_CONTEXT_EXCEEDS_BUDGET");
+    const actualSize = renderProfilePrompt(value, finalContext(value, candidates)).length;
+    expect(() => finalContext(value, candidates, actualSize - 10_001)).toThrow("FINAL_CONTEXT_EXCEEDS_BUDGET");
+    expect(() => finalContext(value, candidates, actualSize - 10_000)).not.toThrow();
     const reduced = reduceInput(value, [claim({ status: "conflicting", counterEvidenceIds: ["E3"] }), { evidenceIds: ["E67"] }]);
     expect(reduced.tickets).toHaveLength(67);
     expect(reduced.evidence.map(item => item.id)).toEqual(["E1", "E2", "E3", "E67"]);

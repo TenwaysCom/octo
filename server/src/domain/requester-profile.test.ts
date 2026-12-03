@@ -38,6 +38,18 @@ it("requires self-contained evidence labels and source-specific locators", () =>
 it("current responses bind every excerpt to the configured source", () => {
   const value = { ...result(), requesterId: "ou_example", sourceScope: { baseId: "base", tableId: "table" }, generatedAt: "2026-12-01T01:00:00Z", sourceObservedAt: "2026-12-01T00:00:00Z", model: "synthetic", methodVersion: "v1", coverage: { ticketCount: 2, evidenceCount: 2, requesterMessageCount: 2 }, lastUpdate: { status: "succeeded", attemptedAt: "2026-12-01T00:01:00Z", errorCode: null } };
   expect(requesterProfileCurrentSchema.safeParse(value).success).toBe(true);
+  expect(requesterProfileCurrentSchema.parse(value).claims[0]).not.toHaveProperty("summary");
+  const withSummary = { ...value, claims: [{ ...value.claims[0], summary: "核对时提供具体差异" }] };
+  expect(requesterProfileCurrentSchema.parse(withSummary).claims).toEqual(withSummary.claims);
   value.sourceScope.tableId = "different";
   expect(requesterProfileCurrentSchema.safeParse(value).success).toBe(false);
+});
+
+it("keeps v1 claims without summaries readable and preserves supplied nonempty summaries", () => {
+  const legacy = requesterProfileResultSchema.parse(result());
+  expect(legacy.schemaVersion).toBe(1);
+  expect(legacy.claims[0]).not.toHaveProperty("summary");
+  const value = { ...result(), claims: [{ ...result().claims[0], summary: "核对时提供具体差异" }] };
+  expect(requesterProfileResultSchema.parse(value).claims).toEqual(value.claims);
+  for (const summary of ["", "   "]) expect(requesterProfileResultSchema.safeParse({ ...value, claims: [{ ...value.claims[0], summary }] }).success).toBe(false);
 });
