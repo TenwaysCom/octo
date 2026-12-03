@@ -4,6 +4,8 @@ Octo 把 IT 支持、研发执行和交付信息放进同一工作台。Lark Bas
 
 ## 用户入口与职责
 
+[业务 Wiki 首页草稿](business-user-wiki.md)面向业务同事说明入口、操作与 AI 边界；正式开放范围和使用信息仍需发布前确认。
+
 | 入口 | 职责 | 查阅 |
 | --- | --- | --- |
 | Web 工作台与 Lark 内嵌 Ticket AI | 查看工单、工作项、Sprint 和 PR。按权限编辑工单、执行同步或打开分析。 | [工作台路由](../../fe/src/app/routes/workspace-routes.js) · [FE 接入说明](../../fe/README.md) |
