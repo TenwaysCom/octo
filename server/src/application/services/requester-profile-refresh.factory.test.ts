@@ -67,7 +67,7 @@ it("forwards manual waiting to the runtime but leaves refresh and maintenance no
   expect(mocks.query).toHaveBeenCalledTimes(2);
   expect(mocks.refresh).not.toHaveBeenCalled();
   mocks.query.mockResolvedValueOnce({ rows: [{ locked: false }] }).mockResolvedValueOnce({ rows: [] });
-  const counts = { selected: 1, planned: 1, succeeded: 0, failed: 0, skipped: 0, unchanged: 0 };
+  const counts = { selected: 1, planned: 1, succeeded: 0, failed: 0, skipped: 0, unchanged: 0, errors: [] };
   mocks.refresh.mockResolvedValueOnce(counts);
   const onWait = vi.fn();
   await expect(runtime.refresh({ top: 1 }, { mode: "wait", onWait })).resolves.toEqual(counts);
@@ -85,4 +85,16 @@ it("logs worker contention as skipped rather than completed", async () => {
   expect(mocks.query).toHaveBeenCalledTimes(2);
   expect(mocks.refresh).not.toHaveBeenCalled();
   expect(mocks.info).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ stage: "server.requester_profile.skipped", reason: "locked" }), "REQUESTER_PROFILE_REFRESH_SKIPPED");
+});
+
+it("keeps requester failure details out of worker summary logs", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-12-02T00:00:00Z"));
+  onTestFinished(() => { vi.useRealTimers(); });
+  mocks.query.mockResolvedValueOnce({ rows: [{ locked: false }] });
+  const counts = { selected: 2, succeeded: 1, unchanged: 0, failed: 1, skipped: 0, planned: 0 };
+  mocks.refresh.mockResolvedValueOnce({ ...counts, errors: [{ requesterId: "ou_private_requester", stage: "model_request", errorCode: "ZCODE_TIMEOUT" }] });
+  const config = parsePlatformSyncConfig({ larkBase: [{ baseId: scope.baseId, tableId: scope.tableId }], scheduler: { enabled: true, tasks: { requesterProfiles: { ...scope, enabled: true } } } });
+  await createRequesterProfileWorker({ db, connectionString: uri, config })!.tick();
+  expect(mocks.info).toHaveBeenCalledExactlyOnceWith({ layer: "server", stage: "server.requester_profile.completed", ...counts }, "REQUESTER_PROFILE_REFRESH_COMPLETED");
 });

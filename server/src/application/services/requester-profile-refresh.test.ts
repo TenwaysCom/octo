@@ -51,6 +51,7 @@ it("publishes the second ranked requester despite changed anonymous labels, usin
   const f = await fixture();
   const result = await refreshRequesterProfiles(f.deps, { apply: true, model: true });
   expect(result.succeeded, JSON.stringify([...f.deps.store.updates.values()])).toBe(2); expect(f.calls()).toBe(2);
+  expect(result.errors).toEqual([]);
   expect(f.deps.store.values.get("ou_b")?.result.evidence[0]).toMatchObject({ ticketTitle: expect.any(String), messageId: "message-ou_b", role: "requester" });
   expect(f.deps.store.values.get("ou_b")?.result.limitations.join()).toContain("本次观察仅基于最近创建的1张");
   expect(f.deps.store.values.get("ou_b")?.result.limitations.join()).not.toContain("模型编造");
@@ -86,6 +87,7 @@ it("a fresh month can regenerate a prior invalidated result and select its own T
 it("dry-run never calls a model, writes current state or freezes monthly selection", async () => {
   const f = await fixture(); const result = await refreshRequesterProfiles(f.deps);
   expect(result.planned).toBe(2); expect(f.calls()).toBe(0); expect(f.deps.store.values.size).toBe(0); expect(f.deps.store.selections.size).toBe(0);
+  expect(result.errors).toEqual([]);
 });
 it("visible limitations distinguish verified gaps from unknown completeness", () => {
   const subject = snapshot().bundle.subjects[0];
@@ -125,6 +127,34 @@ it("isolates a provider failure and preserves the prior valid record", async () 
   expect(f.deps.store.values.get("ou_a")).toEqual(previous);
   expect(f.deps.store.updates.get("ou_a")).toMatchObject({ status: "failed", errorCode: "ZCODE_TIMEOUT" });
   expect(JSON.stringify([...f.deps.store.updates])).not.toContain("sensitive provider text");
+});
+
+it("returns the actual safe diagnostic for a single failed requester", async () => {
+  const f = await fixture();
+  f.deps.runtime.client.createJsonCompletion = async () => { throw Object.assign(new Error("private-provider-response"), { code: "ZCODE_TIMEOUT" }); };
+  const result = await refreshRequesterProfiles(f.deps, { requesterId: "ou_b", apply: true, model: true });
+  expect(result).toEqual({ selected: 1, succeeded: 0, unchanged: 0, failed: 1, skipped: 0, planned: 0,
+    errors: [{ requesterId: "ou_b", stage: "model_request", errorCode: "ZCODE_TIMEOUT" }] });
+  expect(f.deps.store.updates.get("ou_b")).toMatchObject({ status: "failed", errorCode: "ZCODE_TIMEOUT" });
+});
+
+it("returns diagnostics linked to each failed requester while continuing successful requesters", async () => {
+  const f = await fixture();
+  f.deps.readSnapshot = async (id?: string) => snapshot(id ? [id] : ["ou_a", "ou_b", "ou_c"]);
+  const complete = f.deps.runtime.client.createJsonCompletion;
+  let attempts = 0;
+  f.deps.runtime.client.createJsonCompletion = request => {
+    const attempt = attempts++;
+    if (attempt === 0) throw Object.assign(new Error("private-provider-response"), { code: "ZCODE_TIMEOUT" });
+    if (attempt === 2) return Promise.resolve({ model: "synthetic-model", content: "private-invalid-model-json" });
+    return complete(request);
+  };
+  const result = await refreshRequesterProfiles(f.deps, { top: 3, apply: true, model: true });
+  expect(result).toEqual({ selected: 3, succeeded: 1, unchanged: 0, failed: 2, skipped: 0, planned: 0,
+    errors: [{ requesterId: "ou_a", stage: "model_request", errorCode: "ZCODE_TIMEOUT" }, { requesterId: "ou_c", stage: "json_parse", errorCode: "PROFILE_JSON_INVALID" }] });
+  expect(f.deps.store.values.has("ou_b")).toBe(true);
+  expect(f.deps.store.values.has("ou_a")).toBe(false);
+  expect(f.deps.store.values.has("ou_c")).toBe(false);
 });
 
 it("forwards manual Top3 and Top49, while default and monthly selection remain Top20", async () => {

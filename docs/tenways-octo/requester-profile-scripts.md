@@ -141,6 +141,29 @@ node dist/scripts/refresh-requester-profiles.js \
 
 模型请求、JSON解析、输出结构、claim依据、来源复查和保存等错误保留具体错误码，最近错误仍写当前行last_error_code。例如JSON解析失败为 `PROFILE_JSON_INVALID`，字段结构错误为 `PROFILE_OUTPUT_SCHEMA_INVALID`，无效引用为 `PROFILE_REFERENCE_INVALID`。受控日志记录阶段、actionRunId和有上限的字段路径，不记录完整模型回答、工单原文或任意原始异常文本。日志独立于会清理的临时缓存，因此下次失败可以定位类别。
 
+手工刷新返回原有处理计数及 `errors` 数组。每项只含 `requesterId`、`stage`、`errorCode`；没有失败时为 `[]`。单人失败和 TopN 中的多个失败均逐人返回，不必查日志；例如：
+
+```json
+{
+  "status": "incomplete",
+  "selected": 1,
+  "succeeded": 0,
+  "unchanged": 0,
+  "failed": 1,
+  "skipped": 0,
+  "planned": 0,
+  "errors": [
+    {
+      "requesterId": "ou_example",
+      "stage": "claim_validation",
+      "errorCode": "PROFILE_ROLE_UNVERIFIED"
+    }
+  ]
+}
+```
+
+`incomplete` 的进程退出码仍为 1。返回内容不含原始异常、模型回答或工单原文；Worker 汇总日志仍只记录计数，既有安全诊断日志保留。
+
 任意一条claim不合规时，该提问人的整份新结果不发布，保留来源仍有效的旧结果。没有逐条过滤、部分发布、自动修复或自动重试。
 
 手工仍使用原来的单人或TopN命令，不增加失败者模式或专用选择参数。提示词或字段协议更新会改变方法指纹，升级后的首次运行可能重新生成此前成功者；后续输入和方法不变时继续复用。错误分类本身不需要增加模型调用。
