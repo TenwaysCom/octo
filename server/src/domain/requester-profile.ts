@@ -29,6 +29,7 @@ export const requesterProfileEvidenceSchema = z.discriminatedUnion("kind", [
 ]);
 export const requesterProfileClaimSchema = z.strictObject({
   id: text, kind: z.enum(["communication", "needs", "behavior"]), statement: text,
+  summary: text.optional(),
   scope: text.optional(), basis: z.enum(["explicit", "repeated"]), status: z.enum(["supported", "conflicting"]),
   evidenceIds: z.array(text).min(1), counterEvidenceIds: z.array(text),
 });

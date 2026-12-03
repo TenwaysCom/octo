@@ -1,3 +1,7 @@
+import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { RefreshRequesterProfileDeps } from "./requester-profile-refresh.js";
 import type { Kysely } from "kysely";
 import type { DatabaseSchema } from "../../adapters/postgres/schema.js";
 import { parsePlatformSyncConfig } from "../../config/platform-sync-config.js";
@@ -97,4 +101,28 @@ it("keeps requester failure details out of worker summary logs", async () => {
   const config = parsePlatformSyncConfig({ larkBase: [{ baseId: scope.baseId, tableId: scope.tableId }], scheduler: { enabled: true, tasks: { requesterProfiles: { ...scope, enabled: true } } } });
   await createRequesterProfileWorker({ db, connectionString: uri, config })!.tick();
   expect(mocks.info).toHaveBeenCalledExactlyOnceWith({ layer: "server", stage: "server.requester_profile.completed", ...counts }, "REQUESTER_PROFILE_REFRESH_COMPLETED");
+});
+
+it("keeps the injected latest failure under cwd logs after removing temporary analysis output", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "requester-profile-factory-test-"));
+  onTestFinished(() => rm(directory, { recursive: true, force: true }));
+  const cwd = vi.spyOn(process, "cwd").mockReturnValue(directory);
+  onTestFinished(() => cwd.mockRestore());
+  const counts = { selected: 1, succeeded: 0, unchanged: 0, failed: 1, skipped: 0, planned: 0, errors: [{ requesterId: "ou_synthetic", stage: "json_parse", errorCode: "PROFILE_JSON_INVALID" }] };
+  let analysisDirectory = "";
+  mocks.refresh.mockImplementationOnce(async (deps: RefreshRequesterProfileDeps) => {
+    analysisDirectory = deps.outputDir;
+    await mkdir(join(deps.outputDir, ".cache"));
+    await writeFile(join(deps.outputDir, ".cache", "temporary.private.json"), "synthetic analysis cache");
+    if (!deps.failureStore) throw new Error("Failure store not injected");
+    await deps.failureStore.save({ scopeKey: scope.scopeKey, requesterId: "ou_synthetic", attemptedAt: "2026-12-03T10:00:00.000Z", diagnostic: { stage: "json_parse", errorCode: "PROFILE_JSON_INVALID" }, modelCall: { prompt: "actual redacted prompt", response: { model: "synthetic-model", content: "invalid output" } } });
+    return counts;
+  });
+  const runtime = createRequesterProfileRuntime({ db, connectionString: uri, scope });
+  await expect(runtime.refresh({ requesterId: "ou_synthetic", apply: true })).resolves.toEqual(counts);
+  await expect(stat(analysisDirectory)).rejects.toMatchObject({ code: "ENOENT" });
+  const failureDirectory = join(directory, "logs", "requester-profile-failures");
+  const files = await readdir(failureDirectory);
+  expect(files).toEqual([expect.stringMatching(/^[a-f0-9]{64}\.private\.json$/)]);
+  expect(JSON.parse(await readFile(join(failureDirectory, files[0]), "utf8"))).toMatchObject({ diagnostic: { stage: "json_parse", errorCode: "PROFILE_JSON_INVALID" }, modelCall: { prompt: "actual redacted prompt", response: { model: "synthetic-model", content: "invalid output" } } });
 });

@@ -14,6 +14,7 @@ export const ANALYSIS_VERSION = "requester-profile-analysis/v2";
 const fullPolicy = REQUESTER_PROFILE_ANALYSIS_POLICY.full;
 export const DEFAULT_LIMITS = { maxTickets: fullPolicy.maxTickets as number, maxChunkChars: fullPolicy.maxChunkChars as number, maxFinalChars: fullPolicy.maxFinalChars as number };
 export type AnalysisLimits = typeof DEFAULT_LIMITS;
+const fullPromptAllowance = 10_000;
 const text = z.string().min(1);
 const evidenceSchema = profileInputSchema.shape.evidence.element;
 export const traitsSchema = profileOutputSchema;
@@ -143,11 +144,12 @@ export function chunkProfileInput(input: ProfileInput, limits: AnalysisLimits = 
   const chunks: ProfileInput[] = [];
   let current: ProfileInput["tickets"] = [];
   const makeInput = (tickets: ProfileInput["tickets"]): ProfileInput => ({ ...input, tickets, evidence: input.evidence.filter(item => tickets.some(ticket => ticket.key === item.ticketKey)) });
+  const exceedsBudget = (value: ProfileInput) => JSON.stringify(value).length > limits.maxChunkChars || renderProfilePrompt(value).length > limits.maxChunkChars + fullPromptAllowance;
   for (const ticket of input.tickets) {
     const next = makeInput([...current, ticket]);
-    if (current.length && (next.tickets.length > limits.maxTickets || JSON.stringify(next).length > limits.maxChunkChars)) { chunks.push(makeInput(current)); current = []; }
+    if (current.length && (next.tickets.length > limits.maxTickets || exceedsBudget(next))) { chunks.push(makeInput(current)); current = []; }
     current.push(ticket);
-    if (JSON.stringify(makeInput(current)).length > limits.maxChunkChars) fail("SINGLE_TICKET_EXCEEDS_CHUNK_BUDGET");
+    if (exceedsBudget(makeInput(current))) fail("SINGLE_TICKET_EXCEEDS_CHUNK_BUDGET");
   }
   if (current.length) chunks.push(makeInput(current));
   return chunks;
@@ -178,10 +180,11 @@ export function reduceInput(input: ProfileInput, candidates: Array<{ evidenceIds
   return { ...input, evidence, limitations: [...new Set([...input.limitations, `全量${input.tickets.length}张工单、${input.evidence.length}条证据已分块分析；最终归纳重读候选引用的${evidence.length}条支持/反例原文。未入候选的原文未在最终阶段重读，归纳可能遗漏模式。`])] };
 }
 export function finalContext(input: ProfileInput, candidates: unknown[], maxChars = DEFAULT_LIMITS.maxFinalChars): string {
-  const context = "\n本阶段原始证据包（不得把候选未引用的材料说成最终阶段已重读）：" + JSON.stringify(input) + "\n分块候选（仅供比对，不是新增证据）：" + JSON.stringify(candidates);
-  if (context.length > maxChars) fail("FINAL_CONTEXT_EXCEEDS_BUDGET");
+  const context = "\n分块候选（不是证据；按本阶段支持和反例原文重新核对；未入候选的原文未在最终阶段重读）：" + JSON.stringify(candidates);
+  if (renderProfilePrompt(input, context).length > maxChars + fullPromptAllowance) fail("FINAL_CONTEXT_EXCEEDS_BUDGET");
   return context;
 }
+
 interface Coverage {
   selectedTicketCount: number; coveredTicketCount: number; evidenceCount: number; chunkCount: number;
   ticketFieldCount: number; shadowCount: number; requesterMessageCount: number; allInputIncluded: boolean; missingEvidenceTicketKeys: string[];
@@ -248,7 +251,7 @@ export async function analyzeSubject({ subject: rawSubject, source, runtime, out
     let failureStage: RequesterProfileStage = "model_request";
     const client: JsonCompletionClient = { createJsonCompletion: async request => {
       const prompt = context ? request.prompt + context : request.prompt;
-      if (prompt.length > (mode === "incremental" ? REQUESTER_PROFILE_ANALYSIS_POLICY.incremental.maxPromptChars : name.startsWith("chunk-") ? limits.maxChunkChars + 10_000 : limits.maxFinalChars + 10_000)) fail("MODEL_PROMPT_EXCEEDS_BUDGET");
+      if (prompt.length > (mode === "incremental" ? REQUESTER_PROFILE_ANALYSIS_POLICY.incremental.maxPromptChars : name.startsWith("chunk-") ? limits.maxChunkChars + fullPromptAllowance : limits.maxFinalChars + fullPromptAllowance)) fail("MODEL_PROMPT_EXCEEDS_BUDGET");
       try { const response = await runtime.client.createJsonCompletion({ ...request, prompt, collectDiagnostics: true }); stage.model = response.model; stage.diagnostics = safeDiagnostics(response.diagnostics); return response; }
       catch (error) { stage.providerErrorCode = safeAnalysisCode(error); throw error; }
     } };
@@ -286,8 +289,7 @@ export async function analyzeSubject({ subject: rawSubject, source, runtime, out
     const context = finalContext(reduced, candidates, limits.maxFinalChars);
     sourceCoverage.map = { ticketCount: input.tickets.length, evidenceCount: input.evidence.length, allEvidenceIncluded: true };
     sourceCoverage.reduce = { evidenceCount: reduced.evidence.length, evidenceIds: reduced.evidence.map(item => item.id), candidateCount: candidates.length, allOriginalEvidenceIncluded: reduced.evidence.length === input.evidence.length };
-    const candidatesOnly = "\n分块候选（不是证据；按本阶段支持和反例原文重新核对；未入候选的原文未在最终阶段重读）：" + JSON.stringify(candidates);
-    const traits = await runStage("final-traits", reduced, candidatesOnly, value => validateTraits(value, reduced, events), true);
+    const traits = await runStage("final-traits", reduced, context, value => validateTraits(value, reduced, events), true);
     // Current requester profiles contain observations only; improvements are no longer generated.
     const generatedAt = stages.find(stage => stage.name === "final-traits")?.generatedAt;
     if (!generatedAt) fail("PROFILE_GENERATION_TIME_MISSING");

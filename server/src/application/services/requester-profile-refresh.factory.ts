@@ -5,6 +5,7 @@ import { Client } from "pg";
 import type { Kysely } from "kysely";
 import { z } from "zod";
 import type { DatabaseSchema } from "../../adapters/postgres/schema.js";
+import { RequesterProfileFailureFileStore } from "../../adapters/filesystem/requester-profile-failure-store.js";
 import { PostgresRequesterProfileStore } from "../../adapters/postgres/requester-profile-store.js";
 import { createTicketSummaryJsonCompletionClient, readTicketSummaryProvider } from "../../adapters/ai/ticket-summary-client.js";
 import { extractProfile, profileFingerprint, PROFILE_PROMPT } from "../../domain/user-profile-extractor.js";
@@ -82,6 +83,7 @@ export async function maintainRequesterProfileSources(input: { connectionString:
 export function createRequesterProfileRuntime(input: { db: Kysely<DatabaseSchema>; connectionString: string; scope: RequesterProfileScope }) {
   const scope = requesterProfileScopeSchema.parse({ scopeKey: input.scope.scopeKey, baseId: input.scope.baseId, tableId: input.scope.tableId });
   const store = new PostgresRequesterProfileStore(input.db);
+  const failureStore = new RequesterProfileFailureFileStore();
   const readSnapshot = requesterProfileSnapshotReader(input.connectionString, scope);
   return {
     store, readSnapshot,
@@ -91,7 +93,7 @@ export function createRequesterProfileRuntime(input: { db: Kysely<DatabaseSchema
       if (options.requesterId !== undefined && options.top !== undefined) throw Object.assign(new Error("PROFILE_SELECTION_REQUIRED"), { code: "PROFILE_SELECTION_REQUIRED" });
       return withRequesterProfileLock(input.connectionString, scope.scopeKey, async () => {
         const outputDir = await mkdtemp(join(tmpdir(), "octo-requester-profile-"));
-        try { return await refreshRequesterProfiles({ scope, store, readSnapshot, outputDir, generationFingerprint: requesterProfileGenerationFingerprint(), ...(options.model ? { runtime: createRequesterProfileAnalysisRuntime() } : {}) }, options); }
+        try { return await refreshRequesterProfiles({ scope, store, failureStore, readSnapshot, outputDir, generationFingerprint: requesterProfileGenerationFingerprint(), ...(options.model ? { runtime: createRequesterProfileAnalysisRuntime() } : {}) }, options); }
         finally { await rm(outputDir, { recursive: true, force: true }); }
       }, lockOptions);
     },

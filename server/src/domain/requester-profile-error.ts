@@ -65,7 +65,7 @@ const fallbackCodes: Record<RequesterProfileStage, string> = {
   publish: "PROFILE_PUBLICATION_INVALID", save: "PROFILE_SAVE_FAILED",
   save_failure: "PROFILE_FAILURE_SAVE_FAILED", analysis: "ANALYSIS_FAILED",
 };
-const pathFields = new Set(["claims", "id", "kind", "statement", "scope", "basis", "status", "evidenceIds", "counterEvidenceIds", "limitations", "evidence", "ticketKey", "tickets", "key", "ref", "baseId", "tableId", "recordId", "role", "messageId", "fieldPath", "eventKey", "version", "createdAt", "schemaVersion"]);
+const pathFields = new Set(["claims", "id", "kind", "statement", "summary", "scope", "basis", "status", "evidenceIds", "counterEvidenceIds", "limitations", "evidence", "ticketKey", "tickets", "key", "ref", "baseId", "tableId", "recordId", "role", "messageId", "fieldPath", "eventKey", "version", "createdAt", "schemaVersion"]);
 const issueCodes = z.enum(["invalid_type", "too_big", "too_small", "invalid_format", "not_multiple_of", "unrecognized_keys", "invalid_union", "invalid_key", "invalid_element", "invalid_value", "custom"]);
 const safePath = z.string().refine(value => value === "$" || value.split(".").every(part => pathFields.has(part) || /^\d{1,6}$/.test(part)));
 export const requesterProfileDiagnosticSchema = z.strictObject({

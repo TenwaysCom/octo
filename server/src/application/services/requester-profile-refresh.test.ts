@@ -1,4 +1,6 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { RequesterProfileFailureFileStore } from "../../adapters/filesystem/requester-profile-failure-store.js";
+import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { logger } from "../../logger.js";
 import { join } from "node:path";
@@ -39,13 +41,15 @@ function store() {
 }
 async function fixture() {
   const outputDir = await mkdtemp(join(tmpdir(), "requester-profile-refresh-test-")); onTestFinished(() => rm(outputDir, { recursive: true, force: true }));
+  const failureDir = await mkdtemp(join(tmpdir(), "requester-profile-failure-test-")); onTestFinished(() => rm(failureDir, { recursive: true, force: true }));
+  const failureStore = new RequesterProfileFailureFileStore(failureDir);
   let calls = 0;
   const runtime: AnalysisRuntime = { provider: "synthetic", configuredModel: "test", runtimeFingerprint: "synthetic-v1", extractor: { extractProfile, profileFingerprint }, client: { async createJsonCompletion() {
     calls++;
-    return { model: "synthetic-model", content: JSON.stringify({ claims: [{ id: "C1", kind: "communication", statement: "明确表示后续核对异常时希望给出明细与对比结果。", scope: "差异核对", basis: "explicit", status: "supported", evidenceIds: ["T1.M1"], counterEvidenceIds: [] }], limitations: ["模型编造的分块/限制不应进入当前画像"] }) };
+    return { model: "synthetic-model", content: JSON.stringify({ claims: [{ id: "C1", kind: "communication", summary: "核对时需要明细对比", statement: "明确表示后续核对异常时希望给出明细与对比结果。", scope: "差异核对", basis: "explicit", status: "supported", evidenceIds: ["T1.M1"], counterEvidenceIds: [] }], limitations: ["模型编造的分块/限制不应进入当前画像"] }) };
   } } };
-  const deps = { scope, store: store(), outputDir, runtime, now, readSnapshot: async (id?: string, _top?: number) => snapshot(id ? [id] : undefined) };
-  return { deps, calls: () => calls };
+  const deps = { scope, store: store(), outputDir, failureStore, runtime, now, readSnapshot: async (id?: string, _top?: number) => snapshot(id ? [id] : undefined) };
+  return { deps, failureDir, calls: () => calls };
 }
 it("publishes the second ranked requester despite changed anonymous labels, using real export/analysis/conversion", async () => {
   const f = await fixture();
@@ -211,4 +215,119 @@ it("classifies fresh-source read failures without dropping a valid old result", 
   expect(f.deps.store.updates.get("ou_a")?.errorCode).toBe("PROFILE_SOURCE_RECHECK_FAILED");
   expect(f.deps.store.values.get("ou_a")).toEqual(previous);
   expect(f.calls()).toBe(2);
+});
+
+function failurePath(directory: string, requesterId = "ou_a", scopeKey = scope.scopeKey) {
+  return join(directory, createHash("sha256").update(JSON.stringify([scopeKey, requesterId])).digest("hex") + ".private.json");
+}
+
+it("keeps the exact failed JSON call privately, replaces the latest failure, and does not leak it to logs or results", async () => {
+  const f = await fixture();
+  const errorLog = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+  onTestFinished(() => errorLog.mockRestore());
+  const call = vi.fn(f.deps.runtime.client.createJsonCompletion).mockResolvedValue({ model: "actual-model", content: "private invalid model output" });
+  f.deps.runtime.client.createJsonCompletion = call;
+  const result = await refreshRequesterProfiles(f.deps, { requesterId: "ou_a", apply: true, model: true });
+  const path = failurePath(f.failureDir);
+  expect(JSON.parse(await readFile(path, "utf8"))).toEqual({ schemaVersion: 1, attemptedAt: now().toISOString(), diagnostic: { stage: "json_parse", errorCode: "PROFILE_JSON_INVALID", actionRunId: expect.any(String) }, modelCall: { prompt: call.mock.calls[0][0].prompt, response: { model: "actual-model", content: "private invalid model output" } } });
+  expect(call.mock.calls[0][0]).toMatchObject({ reasoningEffort: "low", collectDiagnostics: true, actionRunId: expect.any(String) });
+  expect(JSON.stringify({ result, logs: errorLog.mock.calls })).not.toContain("private invalid model output");
+  expect(JSON.stringify({ result, logs: errorLog.mock.calls })).not.toContain(call.mock.calls[0][0].prompt);
+  call.mockResolvedValue({ model: "latest-model", content: "latest invalid output" });
+  await refreshRequesterProfiles(f.deps, { requesterId: "ou_a", apply: true, model: true });
+  expect(await readdir(f.failureDir)).toEqual([path.split("/").at(-1)]);
+  expect(JSON.parse(await readFile(path, "utf8")).modelCall.response).toEqual({ model: "latest-model", content: "latest invalid output" });
+  await rm(f.deps.outputDir, { recursive: true, force: true });
+  expect(JSON.parse(await readFile(path, "utf8")).modelCall.response.content).toBe("latest invalid output");
+});
+
+it("captures the actual invalid cited ID alongside its claim-validation diagnostic", async () => {
+  const f = await fixture();
+  const content = JSON.stringify({ claims: [{ kind: "behavior", summary: "核对引用证据来源", statement: "有来源的观察", basis: "explicit", status: "supported", evidenceIds: ["T1.M999"], counterEvidenceIds: [] }] });
+  const call = vi.fn().mockResolvedValue({ model: "actual-model", content });
+  f.deps.runtime.client.createJsonCompletion = call;
+  const result = await refreshRequesterProfiles(f.deps, { requesterId: "ou_a", apply: true, model: true });
+  expect(result.errors).toEqual([{ requesterId: "ou_a", stage: "claim_validation", errorCode: "PROFILE_REFERENCE_INVALID" }]);
+  expect(JSON.parse(await readFile(failurePath(f.failureDir), "utf8"))).toMatchObject({ diagnostic: { stage: "claim_validation", errorCode: "PROFILE_REFERENCE_INVALID", issues: [{ path: "claims.0.evidenceIds.0", code: "custom" }] }, modelCall: { prompt: call.mock.calls[0][0].prompt, response: { model: "actual-model", content } } });
+});
+
+it("retains only the failing full-mode call and never a previous successful response or provider error body", async () => {
+  const f = await fixture();
+  const complete = f.deps.runtime.client.createJsonCompletion;
+  const call = vi.fn(complete).mockImplementationOnce(complete).mockRejectedValueOnce(Object.assign(new Error("private provider body and connection data"), { code: "ZCODE_TIMEOUT" }));
+  f.deps.runtime.client.createJsonCompletion = call;
+  const result = await refreshRequesterProfiles(f.deps, { requesterId: "ou_a", apply: true, model: true, mode: "full" });
+  expect(call).toHaveBeenCalledTimes(2);
+  expect(result.errors).toEqual([{ requesterId: "ou_a", stage: "model_request", errorCode: "ZCODE_TIMEOUT" }]);
+  const raw = await readFile(failurePath(f.failureDir), "utf8");
+  expect(JSON.parse(raw).modelCall).toEqual({ prompt: call.mock.calls[1][0].prompt });
+  expect(raw).not.toContain("private provider body");
+});
+
+it("isolates each requester's capture and clears only a successfully saved person's failure", async () => {
+  const f = await fixture();
+  const complete = f.deps.runtime.client.createJsonCompletion;
+  const call = vi.fn(complete).mockResolvedValueOnce({ model: "first-model", content: "first invalid output" }).mockRejectedValueOnce(Object.assign(new Error("private provider body"), { code: "ZCODE_TIMEOUT" }));
+  f.deps.runtime.client.createJsonCompletion = call;
+  expect((await refreshRequesterProfiles(f.deps, { apply: true, model: true })).failed).toBe(2);
+  expect(JSON.parse(await readFile(failurePath(f.failureDir, "ou_b"), "utf8")).modelCall).toEqual({ prompt: call.mock.calls[1][0].prompt });
+  await refreshRequesterProfiles(f.deps, { requesterId: "ou_a", apply: true, model: true });
+  await expect(readFile(failurePath(f.failureDir), "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await readdir(f.failureDir)).toHaveLength(1);
+  await f.deps.failureStore.save({ scopeKey: scope.scopeKey, requesterId: "ou_a", attemptedAt: now().toISOString(), diagnostic: { stage: "json_parse", errorCode: "PROFILE_JSON_INVALID" } });
+  expect((await refreshRequesterProfiles(f.deps, { requesterId: "ou_a", apply: true, model: true })).unchanged).toBe(1);
+  await expect(readFile(failurePath(f.failureDir), "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await readdir(f.failureDir)).toHaveLength(1);
+});
+
+it("plans never create diagnostic output and a non-model apply cannot retain another call", async () => {
+  const f = await fixture();
+  const save = vi.spyOn(f.deps.failureStore, "save");
+  const clear = vi.spyOn(f.deps.failureStore, "clear");
+  await refreshRequesterProfiles(f.deps, { model: true });
+  expect(save).not.toHaveBeenCalled(); expect(clear).not.toHaveBeenCalled(); expect(f.calls()).toBe(0);
+  expect(await readdir(f.failureDir)).toEqual([]);
+  await f.deps.failureStore.save({ scopeKey: scope.scopeKey, requesterId: "ou_a", attemptedAt: now().toISOString(), diagnostic: { stage: "json_parse", errorCode: "PROFILE_JSON_INVALID" }, modelCall: { prompt: "prior failed call", response: { model: "old-model", content: "old invalid output" } } });
+  const result = await refreshRequesterProfiles(f.deps, { requesterId: "ou_a", apply: true });
+  expect(result.errors).toEqual([{ requesterId: "ou_a", stage: "source_read", errorCode: "PROFILE_MODEL_REQUIRED" }]);
+  expect(JSON.parse(await readFile(failurePath(f.failureDir), "utf8"))).not.toHaveProperty("modelCall");
+  expect(f.calls()).toBe(0);
+});
+
+it("keeps artifact I/O failures separate from the generation result and continues other people", async () => {
+  const f = await fixture();
+  const warning = vi.spyOn(logger, "warn").mockImplementation(() => undefined);
+  onTestFinished(() => warning.mockRestore());
+  const complete = f.deps.runtime.client.createJsonCompletion;
+  f.deps.runtime.client.createJsonCompletion = vi.fn(complete).mockResolvedValueOnce({ model: "actual-model", content: "invalid model output" });
+  vi.spyOn(f.deps.failureStore, "save").mockRejectedValueOnce(new Error("private path or connection"));
+  vi.spyOn(f.deps.failureStore, "clear").mockRejectedValueOnce(new Error("private clear exception"));
+  const result = await refreshRequesterProfiles(f.deps, { apply: true, model: true });
+  expect(result).toMatchObject({ failed: 1, succeeded: 1, errors: [{ requesterId: "ou_a", stage: "json_parse", errorCode: "PROFILE_JSON_INVALID" }] });
+  expect(f.deps.store.updates.get("ou_a")?.errorCode).toBe("PROFILE_JSON_INVALID");
+  expect(f.deps.store.values.has("ou_b")).toBe(true);
+  expect(warning).toHaveBeenCalledTimes(2);
+  expect(JSON.stringify(warning.mock.calls)).not.toContain("private");
+  expect(JSON.stringify(warning.mock.calls)).not.toContain("invalid model output");
+});
+
+it("leaves newer artifacts untouched when the current-record store rejects stale writes", async () => {
+  const f = await fixture();
+  const key = { scopeKey: scope.scopeKey, requesterId: "ou_a" };
+  await f.deps.failureStore.save({ ...key, attemptedAt: "2026-12-03T12:00:00.000Z", diagnostic: { stage: "json_parse", errorCode: "PROFILE_JSON_INVALID" }, modelCall: { prompt: "newer private request" } });
+  const path = failurePath(f.failureDir), original = await readFile(path, "utf8");
+  const complete = f.deps.runtime.client.createJsonCompletion;
+  f.deps.runtime.client.createJsonCompletion = vi.fn(complete).mockResolvedValueOnce({ model: "model", content: "older invalid response" });
+  vi.spyOn(f.deps.store, "saveFailure").mockResolvedValueOnce(false);
+  await refreshRequesterProfiles(f.deps, { requesterId: "ou_a", apply: true, model: true });
+  expect(await readFile(path, "utf8")).toBe(original);
+  vi.spyOn(f.deps.store, "saveSuccess").mockResolvedValueOnce(false);
+  expect((await refreshRequesterProfiles(f.deps, { requesterId: "ou_a", apply: true, model: true })).skipped).toBe(1);
+  expect(await readFile(path, "utf8")).toBe(original);
+  await refreshRequesterProfiles(f.deps, { requesterId: "ou_a", apply: true, model: true });
+  await f.deps.failureStore.save({ ...key, attemptedAt: "2026-12-03T12:00:00.000Z", diagnostic: { stage: "json_parse", errorCode: "PROFILE_JSON_INVALID" } });
+  const reusedOriginal = await readFile(path, "utf8");
+  vi.spyOn(f.deps.store, "saveSuccess").mockResolvedValueOnce(false);
+  expect((await refreshRequesterProfiles(f.deps, { requesterId: "ou_a", apply: true, model: true })).skipped).toBe(1);
+  expect(await readFile(path, "utf8")).toBe(reusedOriginal);
 });

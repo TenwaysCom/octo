@@ -60,6 +60,7 @@ describe("requester profile artifact boundary", () => {
   it("accepts the existing artifact v1 wire shape with optional scope", () => {
     const value = artifact();
     expect(requesterProfileArtifactSchema.parse(value)).toEqual(value);
+    expect(requesterProfileArtifactSchema.parse(value).profiles[0].claims[0]).not.toHaveProperty("summary");
     value.profiles[0].claims[0].scope = "所提供的历史工单";
     expect(requesterProfileArtifactSchema.parse(value).profiles[0].claims[0].scope).toBe("所提供的历史工单");
   });
@@ -101,4 +102,12 @@ it("uses behavior and rejects personality in saved offline artifacts", () => {
   expect(requesterProfileArtifactSchema.parse(value).profiles[0].claims[0].kind).toBe("behavior");
   const legacy = { ...value, profiles: [{ ...value.profiles[0], claims: [{ ...value.profiles[0].claims[0], kind: "personality" }] }] };
   expect(requesterProfileArtifactSchema.safeParse(legacy).success).toBe(false);
+});
+
+it("preserves an optional summary in v1 artifacts with the original statement and evidence", () => {
+  const value = artifact();
+  value.profiles[0].claims[0].summary = "核对时要求计算步骤";
+  const parsed = requesterProfileArtifactSchema.parse(value);
+  expect(parsed.schemaVersion).toBe(1);
+  expect(parsed.profiles[0].claims).toEqual(value.profiles[0].claims);
 });

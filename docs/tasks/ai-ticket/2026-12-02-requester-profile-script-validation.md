@@ -2,7 +2,7 @@
 title: "TEN-183：当前提问人画像存储、API 与月度刷新"
 module: ai-ticket
 status: in_progress
-requirement_version: 6
+requirement_version: 7
 created_on: 2026-12-02
 updated_on: 2026-12-03
 closed_on: null
@@ -16,7 +16,7 @@ related:
 
 ## 目标
 
-按用户已确认的 v6 设计，在 Octo Server 用单张 requester_profiles 表保存当前提问人画像，提供仅按 requesterId 读取当前结果的接口，接通生成脚本、月度 Worker 与 DSH 现有展示。正式数据库全量验证仍由用户手工执行，本轮不访问正式库、不部署、不在正式环境启用任务。
+按用户已确认的 v7 设计，在 Octo Server 用单张 requester_profiles 表保存当前提问人画像，提供仅按 requesterId 读取当前结果的接口，接通生成脚本、月度 Worker 与 DSH 现有展示。正式数据库全量验证仍由用户手工执行；v7仅更新Octo Server，不执行正式画像生成、不启用自动任务，DSH由独立优化任务处理。
 
 ## 验收标准
 
@@ -33,6 +33,10 @@ related:
 - [x] AC9 失败分为模型调用、JSON解析、输出结构、claim依据、来源复查和保存等阶段；受控具体错误码贯穿日志及当前last_error_code，日志含有上限的安全字段路径，不记录原文/原始异常文本，不增加运行历史或DB/API字段。
 - [x] AC10 模型只提供业务claim，程序生成C1/C2，scope可选，limitations由程序生成；canonical kind仅behavior/communication/needs，personality直接拒绝，含旧字段的artifact不做兼容转换。
 - [x] AC11 常规TopN选择和incremental/full模式保留，不新增失败者模式或专用CLI参数；一条claim无效仍整人失败，不加逐条过滤、partial发布、自动修复或重试。
+
+- [x] AC12 新生成特点同时有summary和statement，共用依据；summary非空、目标6–12字且保留必要场景，无机械截断/泛化评价；旧schemaVersion1记录缺summary仍可读。
+- [x] AC13 程序按kind计算可引用编号，背景不带编号；原模型输出越权引用整人拒绝，旧保存校验不变，默认单次及预算保持。
+- [x] AC14 每scope/requester仅一份最近失败诊断文件，保存实际最后一次调用prompt/response和安全错误；覆盖失败、成功清理、私有权限、I/O不掩盖原错误，无run历史/新DB字段。
 
 ## 背景与范围
 
@@ -222,3 +226,11 @@ Server 42项定向测试通过（refresh service 11、CLI 10、export 13、worke
 Guide仍5f82c9658aaacc8a615c3f5f56cb46b2263072a2、包版本0.12.2、实际Nodev26.8.1，6e17d83旧运行包及dist保留回退。配置仍incremental/enabled=false；测试环境未更新。本次没有执行正式画像刷新或调用模型，前轮五份画像的引用校验失败仍待处理，不能用输出字段改动宣称这些画像已成功。当前画像继续保存在PostgreSQL requester_profiles.result_json，最近错误在last_error_code，未改DB/API。
 
 证据仅开发机忽略目录 .local/dev-evidence/ten-183/cli-error-codes/；正式事务及回退目录 /tmp/octo-ten183-cli-errors-release/。
+
+## 2026-12-03 v7 需求确认与Server候选
+
+用户确认推荐的程序引用范围与最近失败材料留存，随后确认每条特点新增summary、完整statement保留及共享依据。新生成必须有非空摘要，字数6–12为表达目标；旧结果summary可省且schemaVersion1保持。用户进一步明确“DSH这边先不处理，另外已经有优化了”，本轮DSH新增source/test改动已按独立补丁全部撤回并核对预像，原有优化未变。v7交付仅Octo Server。
+
+相比v6增加AC12–AC14；AC1–AC11原有当前表/API/默认增量/错误返回/锁等待/整人校验继续适用。程序引用清单和raw边界约束共用策略；其他角色及Shadow作为无编号背景；摘要同一次生成。失败仅最后实际调用的原文进入私有稳定文件，不进API/应用日志；正常保留替换清理与来源锁一致，旧写入拒绝时不动较新文件。全量预算已对齐实际发送文本。
+
+9个定向文件125项通过，Server tsc --noEmit、diff检查及独立review PASS。检查使用合成模型响应，0次真实模型/正式库/自动调度操作；不能据此宣称此前六位的真实画像已成功。方法指纹改变，下次手工TopN可能重算既有成功者。当前候选未提交、未部署；上线事实待补，旧线上仍74bc6f3。

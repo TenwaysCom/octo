@@ -1,4 +1,5 @@
-import { extractProfile, profileFingerprint, parseRawProfileOutput, validateProfile, type ProfileInput, type ProfileOutput } from "./user-profile-extractor.js";
+import { RequesterProfileError } from "./requester-profile-error.js";
+import { extractProfile, profileFingerprint, parseRawProfileOutput, renderProfilePrompt, validateProfile, type ProfileInput, type ProfileOutput } from "./user-profile-extractor.js";
 
 const input = (subjectKey = "fixture:A"): ProfileInput => ({
   subjectKey, accessScope: "fixture-only", methodVersion: "v3-draft", windowPolicy: "rolling-12-months-plus-open",
@@ -8,7 +9,7 @@ const input = (subjectKey = "fixture:A"): ProfileInput => ({
     { id: "E2", ticketKey: "T2", kind: "message", role: "requester", text: "请发步骤清单", version: "1" },
   ], limitations: [],
 });
-const output = (): ProfileOutput => ({ claims: [{ id: "C1", kind: "communication", statement: "两次请求步骤说明", scope: "所提供历史工单", basis: "repeated", status: "supported", evidenceIds: ["E1", "E2"], counterEvidenceIds: [] }], limitations: [] });
+const output = (): ProfileOutput => ({ claims: [{ id: "C1", kind: "communication", summary: "核对时请求步骤说明", statement: "两次请求步骤说明", scope: "所提供历史工单", basis: "repeated", status: "supported", evidenceIds: ["E1", "E2"], counterEvidenceIds: [] }], limitations: [] });
 const now = () => new Date("2026-09-27T12:00:00Z");
 function deps(data = input(), result = output()) {
   return { input: data, client: { createJsonCompletion: vi.fn(async () => ({ content: JSON.stringify(result), model: "fixture" })) }, actionRunId: "fixture-run", now, readCurrentFingerprint: async () => profileFingerprint(data) };
@@ -157,12 +158,13 @@ describe("user profile extraction design contract", () => {
   });
   it("normalizes valid raw claims without model IDs, scope or limitations", async () => {
     const d = deps();
-    const raw = { claims: [{ kind: "behavior", statement: "核对异常时先查看明细", basis: "explicit", status: "supported", evidenceIds: ["E1"] }, { kind: "communication", statement: "核对时要求步骤说明", basis: "explicit", status: "supported", evidenceIds: ["E2"] }] };
+    const raw = { claims: [{ kind: "behavior", summary: "核对异常时先看明细", statement: "核对异常时先查看明细", basis: "explicit", status: "supported", evidenceIds: ["E1"] }, { kind: "communication", summary: "核对时要求步骤说明", statement: "核对时要求步骤说明", basis: "explicit", status: "supported", evidenceIds: ["E2"] }] };
     d.input.limitations = ["程序确认的讨论缺口"];
     d.client.createJsonCompletion.mockResolvedValueOnce({ content: JSON.stringify(raw), model: "fixture" });
     const result = await extractProfile(d);
     expect(result.status).toBe("ready");
     expect(result.revision?.output.claims.map(claim => claim.id)).toEqual(["C1", "C2"]);
+    expect(result.revision?.output.claims.map(claim => claim.summary)).toEqual(["核对异常时先看明细", "核对时要求步骤说明"]);
     expect(result.revision?.output.claims.every(claim => !("scope" in claim) && claim.counterEvidenceIds.length === 0)).toBe(true);
     expect(result.revision?.output.limitations).toEqual(d.input.limitations);
     expect(d.client.createJsonCompletion).toHaveBeenCalledOnce();
@@ -210,6 +212,147 @@ describe("user profile extraction design contract", () => {
   it("defaults missing counter references without repairing a conflicting claim", () => {
     const { counterEvidenceIds: _counter, ...claim } = output().claims[0];
     expect(() => parseRawProfileOutput({ claims: [{ ...claim, status: "conflicting" }] }, input())).toThrow("PROFILE_CONFLICT_INVALID");
+  });
+
+  it("renders per-kind original evidence and preserves correction background without citable IDs", () => {
+    const value = input();
+    value.evidence.push(
+      { id: "FIELD", ticketKey: "T1", kind: "ticket_field", role: "unknown", text: "希望自动带出已有信息", version: "field-1" },
+      { id: "OTHER_BACKGROUND_ID", ticketKey: "T1", kind: "message", role: "other", text: "更正：本次只需要核对结果", version: "other-1" },
+      { id: "UNKNOWN_BACKGROUND_ID", ticketKey: "T2", kind: "message", role: "unknown", text: "上次的操作要求已撤回", version: "unknown-1" },
+      { id: "SHADOW_BACKGROUND_ID", ticketKey: "T2", kind: "shadow", role: "requester", text: "总结线索待核对", version: "shadow-1" },
+    );
+    const original = structuredClone(value);
+    const sourceItems = [...value.evidence];
+    const prompt = renderProfilePrompt(value);
+    const packageText = prompt.split("\n证据包：")[1];
+    const payload = JSON.parse(packageText);
+    expect(payload.allowedEvidenceIdsByKind).toEqual({ behavior: ["E1", "E2"], communication: ["E1", "E2"], needs: ["E1", "E2", "FIELD"] });
+    expect(payload.evidence).toEqual(original.evidence.slice(0, 3));
+    expect(payload.backgroundContext).toEqual([
+      { ticketKey: "T1", kind: "message", role: "other", text: "更正：本次只需要核对结果" },
+      { ticketKey: "T2", kind: "message", role: "unknown", text: "上次的操作要求已撤回" },
+      { ticketKey: "T2", kind: "shadow", role: "requester", text: "总结线索待核对" },
+    ]);
+    for (const item of original.evidence.slice(3)) expect(prompt).not.toContain(item.id);
+    expect(payload.tickets).toEqual(original.tickets);
+    expect(payload.subjectKey).toBe(original.subjectKey);
+    expect(value).toEqual(original);
+    expect(value.evidence.every((item, index) => item === sourceItems[index])).toBe(true);
+    expect(prompt).toContain("evidenceIds 和 counterEvidenceIds 都只能从其 kind 对应的清单选择");
+    expect(prompt).toContain("可引用原文不足以解释冲突时省略观察");
+    expect(prompt).toContain("每类可以为空");
+  });
+  it("renders empty behavior and communication lists without requester messages", () => {
+    const value = input();
+    value.evidence[0].kind = "ticket_field";
+    value.evidence[0].role = "unknown";
+    value.evidence[1].role = "other";
+    const payload = JSON.parse(renderProfilePrompt(value).split("\n证据包：")[1]);
+    expect(payload.allowedEvidenceIdsByKind).toEqual({ behavior: [], communication: [], needs: ["E1"] });
+    expect(payload.evidence.map((item: { id: string }) => item.id)).toEqual(["E1"]);
+    expect(payload.backgroundContext).toEqual([{ ticketKey: "T2", kind: "message", role: "other", text: "请发步骤清单" }]);
+  });
+  it("applies the same per-kind rule to support and counter references at the raw boundary", () => {
+    const value = input();
+    value.evidence.push(
+      { id: "FIELD", ticketKey: "T1", kind: "ticket_field", role: "unknown", text: "需要保留原始值", version: "1" },
+      { id: "OTHER", ticketKey: "T1", kind: "message", role: "other", text: "客服代述", version: "1" },
+      { id: "UNKNOWN", ticketKey: "T1", kind: "message", role: "unknown", text: "身份待核对", version: "1" },
+      { id: "SHADOW", ticketKey: "T1", kind: "shadow", role: "requester", text: "汇总线索", version: "1" },
+    );
+    for (const kind of ["behavior", "communication", "needs"] as const) {
+      const allowed = kind === "needs" ? ["E2", "FIELD"] : ["E2"];
+      const ineligible = kind === "needs" ? ["OTHER", "UNKNOWN", "SHADOW"] : ["FIELD", "OTHER", "UNKNOWN", "SHADOW"];
+      for (const field of ["evidenceIds", "counterEvidenceIds"] as const) {
+        const claim = { ...output().claims[0], kind, basis: "explicit", status: field === "counterEvidenceIds" ? "conflicting" : "supported", evidenceIds: ["E1"], counterEvidenceIds: [] };
+        for (const id of allowed) expect(parseRawProfileOutput({ claims: [{ ...claim, [field]: [id] }] }, value).claims).toHaveLength(1);
+        for (const id of [...ineligible, "MISSING"]) {
+          const result = { claims: [{ ...claim, [field]: [id] }] };
+          try {
+            parseRawProfileOutput(result, value);
+            throw new Error("Expected invalid raw reference");
+          } catch (error) {
+            expect(error).toBeInstanceOf(RequesterProfileError);
+            if (!(error instanceof RequesterProfileError)) throw error;
+            expect(error.diagnostic).toEqual({ stage: "claim_validation", errorCode: id === "MISSING" ? "PROFILE_REFERENCE_INVALID" : "PROFILE_ROLE_UNVERIFIED", issues: [{ path: `claims.0.${field}.0`, code: "custom" }] });
+          }
+        }
+      }
+    }
+  });
+  it("keeps stored needs claims readable while rejecting newly generated background references", () => {
+    const value = input();
+    value.evidence[1].role = "other";
+    const stored = output();
+    Object.assign(stored.claims[0], { kind: "needs", basis: "explicit" });
+    expect(validateProfile(stored, value).claims[0].evidenceIds).toEqual(["E1", "E2"]);
+    expect(() => parseRawProfileOutput(stored, value)).toThrow("PROFILE_ROLE_UNVERIFIED");
+  });
+  it("rejects the whole new profile on an ineligible needs counter reference without retry or partial publication", async () => {
+    const first = await extractProfile(deps());
+    const value = input();
+    value.evidence.push({ id: "OTHER", ticketKey: "T2", kind: "message", role: "other", text: "背景更正", version: "1" });
+    const result = output();
+    result.claims.push({ ...result.claims[0], id: "C2", kind: "needs", basis: "explicit", status: "conflicting", evidenceIds: ["E1"], counterEvidenceIds: ["OTHER"] });
+    const d = deps(value, result);
+    const next = await extractProfile({ ...d, previous: first.revision });
+    expect(next.status).toBe("failed");
+    if (next.status !== "failed") throw new Error("Expected failed extraction");
+    expect(next.diagnostic).toMatchObject({ stage: "claim_validation", errorCode: "PROFILE_ROLE_UNVERIFIED", issues: [{ path: "claims.1.counterEvidenceIds.0", code: "custom" }] });
+    expect(next.revision).toEqual(first.revision);
+    expect(d.client.createJsonCompletion).toHaveBeenCalledOnce();
+  });
+  it("sends the derived evidence package in one call and accepts no claims", async () => {
+    const value = input();
+    value.evidence.push({ id: "BACKGROUND_ONLY_ID", ticketKey: "T1", kind: "message", role: "other", text: "客服背景", version: "1" });
+    const d = deps(value, { claims: [], limitations: [] });
+    const result = await extractProfile(d);
+    expect(result.status).toBe("ready");
+    expect(result.revision?.output.claims).toEqual([]);
+    expect(d.client.createJsonCompletion).toHaveBeenCalledExactlyOnceWith({ prompt: renderProfilePrompt(value), actionRunId: "fixture-run", reasoningEffort: "low" });
+    expect(renderProfilePrompt(value)).not.toContain("BACKGROUND_ONLY_ID");
+  });
+  it("regenerates a cached profile made with the earlier prompt policy", async () => {
+    const first = await extractProfile(deps());
+    if (!first.revision) throw new Error("Expected fixture revision");
+    // Fingerprint of input() at 2d66e65c before per-kind prompt rendering.
+    const oldFingerprint = "0108102c448561bd0c3dd84f69549aa9006376765c0c7d4a86ba72aff6f253ab";
+    const d = deps();
+    expect(profileFingerprint(d.input)).not.toBe(oldFingerprint);
+    const next = await extractProfile({ ...d, previous: { ...first.revision, fingerprint: oldFingerprint } });
+    expect(next.status).toBe("ready");
+    expect(d.client.createJsonCompletion).toHaveBeenCalledOnce();
+    expect(next.revision?.fingerprint).toBe(profileFingerprint(d.input));
+  });
+
+  it("requires nonempty summary only on new raw claims and keeps the exact safe field path", () => {
+    const { summary: _summary, ...claim } = output().claims[0];
+    for (const fields of [{}, { summary: "" }, { summary: "   " }, { summary: null }, { summary: 7 }]) {
+      try {
+        parseRawProfileOutput({ claims: [{ ...claim, ...fields }] }, input());
+        throw new Error("Expected invalid raw summary");
+      } catch (error) {
+        expect(error).toBeInstanceOf(RequesterProfileError);
+        if (!(error instanceof RequesterProfileError)) throw error;
+        expect(error.diagnostic).toMatchObject({ stage: "output_schema", errorCode: "PROFILE_OUTPUT_SCHEMA_INVALID", issues: [{ path: "claims.0.summary" }] });
+      }
+    }
+    const canonical = { claims: [{ ...claim, id: "C7" }], limitations: [] };
+    expect(validateProfile(canonical, input()).claims).toEqual(canonical.claims);
+  });
+  it("preserves summary without enforcing the suggested character count or changing full claims", () => {
+    for (const summary of ["先核对明细", "异常核对时希望先给操作步骤"]) {
+      const result = parseRawProfileOutput({ claims: [{ ...output().claims[0], summary: `  ${summary}  ` }] }, input());
+      expect(result.claims[0]).toEqual({ ...output().claims[0], summary });
+    }
+    const prompt = renderProfilePrompt(input());
+    expect(prompt).toContain("summary 建议约6至12个汉字");
+    expect(prompt).toContain("忠实概括完整 statement");
+    expect(prompt).toContain("必要场景限制");
+    expect(prompt).toContain("空泛赞美");
+    expect(prompt).toContain("不为凑字数硬截断词句");
+    expect(prompt).toContain("复用同一组 evidenceIds 和 counterEvidenceIds");
   });
 
 });
