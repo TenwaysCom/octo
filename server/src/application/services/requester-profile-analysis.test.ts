@@ -30,7 +30,7 @@ function subject(count = 3): AnalysisSubject {
 function claim(patch: Partial<ProfileOutput["claims"][number]> = {}): ProfileOutput["claims"][number] {
   return { id: "C1", kind: "needs", summary: "流程改进减少重复录入", statement: "在流程改进中多次要求减少重复录入。", scope: "合成独立流程改进事件", basis: "repeated", status: "supported", evidenceIds: ["E1", "E2"], counterEvidenceIds: [], ...patch };
 }
-const traits = (claims: ProfileOutput["claims"]): ProfileOutput => ({ claims, limitations: [] });
+const traits = (claims: ProfileOutput["claims"]): ProfileOutput => ({ claims, failedClaims: [], limitations: [] });
 const source: AnalysisSource = { label: "synthetic", observedAt: "2026-12-01", latestSyncedAt: "2026-09-13", limitations: ["历史快照"] };
 function bundle() { return { schemaVersion: "requester-profile-source/v1", source, subjects: [subject()] }; }
 function runtime(client: AnalysisRuntime["client"]): AnalysisRuntime {
@@ -143,10 +143,10 @@ describe("requester profile analysis", () => {
 
   it("requires original sources and verified independent events for repeated claims", () => {
     const value = input();
-    expect(() => validateTraits(traits([claim()]), value)).toThrow("PROFILE_EVENT_IDENTITY_REQUIRED");
-    expect(() => validateTraits(traits([claim()]), value, new Map([["T1", "same-event"], ["T2", "same-event"]]))).toThrow("PROFILE_EVENTS_NOT_INDEPENDENT");
+    expect(validateTraits(traits([claim()]), value).failedClaims[0].errors[0].errorCode).toBe("PROFILE_EVENT_IDENTITY_REQUIRED");
+    expect(validateTraits(traits([claim()]), value, new Map([["T1", "same-event"], ["T2", "same-event"]])).failedClaims[0].errors[0].errorCode).toBe("PROFILE_EVENTS_NOT_INDEPENDENT");
     expect(validateTraits(traits([claim()]), value, independentEvents(subject())).claims).toHaveLength(1);
-    expect(() => validateTraits(traits([claim({ evidenceIds: ["E1"] })]), value)).toThrow("PROFILE_REPETITION_UNSUPPORTED");
+    expect(validateTraits(traits([claim({ evidenceIds: ["E1"] })]), value).failedClaims[0].errors[0].errorCode).toBe("PROFILE_REPETITION_UNSUPPORTED");
     const conflicted = subject();
     conflicted.evidenceIndex!.push({ ...conflicted.evidenceIndex![0], id: "extra", eventKey: "a different event" });
     expect(() => independentEvents(conflicted)).toThrow("SOURCE_EVENT_CONFLICT");
@@ -155,22 +155,22 @@ describe("requester profile analysis", () => {
   it("requires requester messages for behavior and communication", () => {
     const value = input(), events = independentEvents(subject());
     for (const kind of ["behavior", "communication"] as const) {
-      expect(() => validateTraits(traits([claim({ kind })]), value, events)).toThrow("PROFILE_ROLE_UNVERIFIED");
+      expect(validateTraits(traits([claim({ kind })]), value, events).failedClaims[0].errors[0].errorCode).toBe("PROFILE_ROLE_UNVERIFIED");
     }
     value.evidence = value.evidence.map(item => ({ ...item, kind: "message", role: "unknown" }));
-    expect(() => validateTraits(traits([claim({ kind: "communication" })]), value, events)).toThrow("PROFILE_ROLE_UNVERIFIED");
+    expect(validateTraits(traits([claim({ kind: "communication" })]), value, events).failedClaims[0].errors[0].errorCode).toBe("PROFILE_ROLE_UNVERIFIED");
     value.evidence = value.evidence.map(item => ({ ...item, role: "requester" }));
     expect(validateTraits(traits([claim({ kind: "communication" })]), value, events).claims).toHaveLength(1);
   });
 
   it("rejects foreign references, duplicate citations, false conflicts and Shadow-only needs", () => {
     const value = input(), events = independentEvents(subject());
-    expect(() => validateTraits(traits([claim({ evidenceIds: ["foreign"] })]), value, events)).toThrow("PROFILE_REFERENCE_INVALID");
-    expect(() => validateTraits(traits([claim({ evidenceIds: ["E1", "E1"] })]), value, events)).toThrow("PROFILE_DUPLICATE_EVIDENCE");
-    expect(() => validateTraits(traits([claim({ status: "conflicting" })]), value, events)).toThrow("PROFILE_CONFLICT_INVALID");
+    expect(validateTraits(traits([claim({ evidenceIds: ["foreign"] })]), value, events).failedClaims[0].errors[0].errorCode).toBe("PROFILE_REFERENCE_INVALID");
+    expect(validateTraits(traits([claim({ evidenceIds: ["E1", "E1"] })]), value, events).failedClaims[0].errors[0].errorCode).toBe("PROFILE_DUPLICATE_EVIDENCE");
+    expect(validateTraits(traits([claim({ status: "conflicting" })]), value, events).failedClaims[0].errors[0].errorCode).toBe("PROFILE_CONFLICT_INVALID");
     expect(validateTraits(traits([claim({ status: "conflicting", counterEvidenceIds: ["E3"] })]), value, events).claims).toHaveLength(1);
     value.evidence = value.evidence.map(item => ({ ...item, kind: "shadow" }));
-    expect(() => validateTraits(traits([claim()]), value, events)).toThrow("PROFILE_PRIMARY_EVIDENCE_REQUIRED");
+    expect(validateTraits(traits([claim()]), value, events).failedClaims[0].errors[0].errorCode).toBe("PROFILE_PRIMARY_EVIDENCE_REQUIRED");
   });
 
   it("keeps improvements separate, source-backed and limited to observed material", () => {
@@ -224,21 +224,74 @@ describe("requester profile analysis", () => {
     });
   });
 
-  it("does not turn invalid model references into a successful empty profile", async () => {
+  it("keeps accepted claims usable while quarantining invalid model references in one call", async () => {
     await directoryTest(async directory => {
-      const errorLog = vi.spyOn(logger, "error").mockImplementation(() => undefined);
-      onTestFinished(() => errorLog.mockRestore());
-      const configured = runtime({ async createJsonCompletion() { return { content: JSON.stringify(traits([claim(), claim({ evidenceIds: ["foreign"] })])), model: "stub-model" }; } });
+      let calls = 0;
+      const configured = runtime({ async createJsonCompletion() { calls++; return { content: JSON.stringify({ claims: [claim(), claim({ evidenceIds: ["foreign"] })] }), model: "stub-model" }; } });
       const result = await analyzeSubject({ subject: subject(), source, runtime: configured, outputDir: directory });
-      expect(result.status).toBe("failed");
-      expect("errorCode" in result ? result.errorCode : undefined).toBe("PROFILE_REFERENCE_INVALID");
-      expect(result.stages[0].status).toBe("failed");
-      expect(result.stages[0].diagnostic).toMatchObject({ stage: "claim_validation", errorCode: "PROFILE_REFERENCE_INVALID", issues: [{ path: "claims.1.evidenceIds.0", code: "custom" }] });
-      expect(errorLog).toHaveBeenCalledWith(expect.objectContaining({ subjectAlias: expect.any(String), actionRunId: expect.any(String), stage: "claim_validation", errorCode: "PROFILE_REFERENCE_INVALID", issues: [{ path: "claims.1.evidenceIds.0", code: "custom" }] }), "REQUESTER_PROFILE_ANALYSIS_STAGE_FAILED");
-      expect(JSON.stringify(errorLog.mock.calls)).not.toContain("private-base");
-      expect(JSON.stringify(errorLog.mock.calls)).not.toContain("合成需求");
-      expect("traits" in result).toBe(false);
+      expect(result.status).toBe("complete");
+      expect(calls).toBe(1);
+      if (result.status !== "complete") throw new Error("Expected completed partition");
+      expect(result.traits.claims.map(claim => claim.id)).toEqual(["C1"]);
+      expect(result.traits.failedClaims).toMatchObject([{ id: "C2", errors: [{ stage: "claim_validation", errorCode: "PROFILE_REFERENCE_INVALID", issues: [{ path: "claims.1.evidenceIds.0", code: "custom" }] }] }]);
+      expect(result.validation.references).toBe("partial");
+      expect(result.stages[0].status).toBe("ready");
+      const retried = await analyzeSubject({ subject: subject(), source, runtime: configured, outputDir: directory });
+      expect(retried.status).toBe("complete");
+      expect(calls).toBe(2);
+      expect(retried.stages[0].cacheHit).toBe(false);
     });
+  });
+
+  it("keeps full chunk failures separate from final accepted traits", async () => {
+    await directoryTest(async directory => {
+      let calls = 0;
+      const configured = runtime({ async createJsonCompletion() {
+        calls++;
+        const claims = calls === 1 ? [claim({ basis: "explicit", evidenceIds: ["E1"] }), claim({ evidenceIds: ["E2"] })]
+          : calls === 2 ? [claim({ basis: "explicit", evidenceIds: ["E31"] })]
+          : [claim({ evidenceIds: ["E1", "E31"] }), claim({ basis: "explicit", status: "conflicting", evidenceIds: ["E1"] })];
+        return { content: JSON.stringify({ claims }), model: "stub-model" };
+      } });
+      const result = await analyzeSubject({ subject: subject(31), source, runtime: configured, outputDir: directory, mode: "full" });
+      expect(result.status).toBe("complete");
+      expect(calls).toBe(3);
+      if (result.status !== "complete") throw new Error("Expected completed full partition");
+      expect(result.traits.claims.map(claim => claim.id)).toEqual(["C1"]);
+      expect(result.traits.failedClaims.map(claim => claim.id)).toEqual(["C2"]);
+      expect('intermediateFailedClaims' in result && result.intermediateFailedClaims.map(claim => claim.id)).toEqual(["chunk-1:C2"]);
+    });
+  });
+
+  it("reconsolidates after a partial chunk retry even when accepted candidates stay unchanged", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      await directoryTest(async directory => {
+        vi.setSystemTime(new Date("2026-12-01T00:01:00Z"));
+        let calls = 0;
+        const configured = runtime({ async createJsonCompletion() {
+          calls++;
+          const claims = calls === 1 ? [claim(), claim({ evidenceIds: ["E1"] })] : [claim()];
+          return { content: JSON.stringify({ claims }), model: "stub-model" };
+        } });
+        const first = await analyzeSubject({ subject: subject(), source, runtime: configured, outputDir: directory, mode: "full" });
+        expect(first.status).toBe("complete");
+        expect(calls).toBe(2);
+        if (first.status !== "complete") throw new Error("Expected partial full report");
+        expect(first.validation).toMatchObject({ structure: "partial", references: "partial" });
+        expect('intermediateFailedClaims' in first && first.intermediateFailedClaims).toHaveLength(1);
+        vi.setSystemTime(new Date("2026-12-01T00:02:00Z"));
+        const observedAt = new Date().toISOString();
+        const retried = await analyzeSubject({ subject: subject(), source: { ...source, observedAt }, runtime: configured, outputDir: directory, mode: "full" });
+        expect(retried.status).toBe("complete");
+        expect(calls).toBe(4);
+        if (retried.status !== "complete") throw new Error("Expected repaired full report");
+        expect(retried.stages.every(stage => !stage.cacheHit)).toBe(true);
+        expect(retried.generatedAt).toBe(observedAt);
+        expect(retried.validation).toMatchObject({ structure: "passed", references: "passed" });
+        expect('intermediateFailedClaims' in retried && retried.intermediateFailedClaims).toEqual([]);
+      });
+    } finally { vi.useRealTimers(); }
   });
 
   it("retains a safe provider error code without its sensitive message", async () => {

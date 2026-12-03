@@ -1,5 +1,5 @@
 import { RequesterProfileError } from "./requester-profile-error.js";
-import { extractProfile, profileFingerprint, parseRawProfileOutput, renderProfilePrompt, validateProfile, type ProfileInput, type ProfileOutput } from "./user-profile-extractor.js";
+import { extractProfile, profileFingerprint, parseRawProfileOutput, partitionProfileClaims, renderProfilePrompt, validateProfile, type ProfileInput, type ProfileOutput } from "./user-profile-extractor.js";
 
 const input = (subjectKey = "fixture:A"): ProfileInput => ({
   subjectKey, accessScope: "fixture-only", methodVersion: "v3-draft", windowPolicy: "rolling-12-months-plus-open",
@@ -9,10 +9,10 @@ const input = (subjectKey = "fixture:A"): ProfileInput => ({
     { id: "E2", ticketKey: "T2", kind: "message", role: "requester", text: "请发步骤清单", version: "1" },
   ], limitations: [],
 });
-const output = (): ProfileOutput => ({ claims: [{ id: "C1", kind: "communication", summary: "核对时请求步骤说明", statement: "两次请求步骤说明", scope: "所提供历史工单", basis: "repeated", status: "supported", evidenceIds: ["E1", "E2"], counterEvidenceIds: [] }], limitations: [] });
+const output = (): ProfileOutput => ({ claims: [{ id: "C1", kind: "communication", summary: "核对时请求步骤说明", statement: "两次请求步骤说明", scope: "所提供历史工单", basis: "repeated", status: "supported", evidenceIds: ["E1", "E2"], counterEvidenceIds: [] }], failedClaims: [], limitations: [] });
 const now = () => new Date("2026-09-27T12:00:00Z");
 function deps(data = input(), result = output()) {
-  return { input: data, client: { createJsonCompletion: vi.fn(async () => ({ content: JSON.stringify(result), model: "fixture" })) }, actionRunId: "fixture-run", now, readCurrentFingerprint: async () => profileFingerprint(data) };
+  return { input: data, client: { createJsonCompletion: vi.fn(async () => ({ content: JSON.stringify({ claims: result.claims, limitations: result.limitations }), model: "fixture" })) }, actionRunId: "fixture-run", now, readCurrentFingerprint: async () => profileFingerprint(data) };
 }
 
 describe("user profile extraction design contract", () => {
@@ -53,7 +53,7 @@ describe("user profile extraction design contract", () => {
   });
   it("user B with one ticket has no repeated preference; deletion revokes all claims without AI", async () => {
     const b = input("fixture:B"); b.tickets = b.tickets.slice(0, 1); b.evidence = b.evidence.slice(0, 1);
-    const o: ProfileOutput = { claims: [], limitations: ["仅单次请求，不推断长期偏好"] };
+    const o: ProfileOutput = { claims: [], failedClaims: [], limitations: ["仅单次请求，不推断长期偏好"] };
     const first = await extractProfile(deps(b, o)); expect(first.status).toBe("ready");
     const d = deps({ ...b, tickets: [], evidence: [] });
     const next = await extractProfile({ ...d, previous: first.revision });
@@ -107,10 +107,13 @@ describe("user profile extraction design contract", () => {
     const b = input(); b.evidence[0].ticketKey = "OTHER_SUBJECT_TICKET";
     expect(() => validateProfile({ claims: [], limitations: [] }, b)).toThrow("PROFILE_INPUT_INVALID");
   });
-  it("keeps old output on invalid model references and malformed JSON", async () => {
+  it("saves invalid model references as failed claims and preserves old output on malformed JSON", async () => {
     const first = await extractProfile(deps()); const a = input(); a.evidence[0].version = "2";
     const o = output(); o.claims[0].evidenceIds = ["invented"];
-    expect((await extractProfile({ ...deps(a, o), previous: first.revision })).revision).toEqual(first.revision);
+    const next = await extractProfile({ ...deps(a, o), previous: first.revision });
+    expect(next.status).toBe("ready");
+    expect(next.revision?.output.claims).toEqual([]);
+    expect(next.revision?.output.failedClaims).toMatchObject([{ id: "C1", claim: o.claims[0], errors: [{ errorCode: "PROFILE_REFERENCE_INVALID" }] }]);
     const d = deps(a); d.client.createJsonCompletion.mockResolvedValueOnce({ content: "not json", model: "fixture" });
     expect((await extractProfile({ ...d, previous: first.revision })).status).toBe("failed");
   });
@@ -170,7 +173,7 @@ describe("user profile extraction design contract", () => {
     expect(d.client.createJsonCompletion).toHaveBeenCalledOnce();
   });
   it("ignores raw IDs and limitations but preserves canonical IDs on later validation", () => {
-    const raw = { ...output(), claims: [{ ...output().claims[0], id: { private: "not-an-id" } }], limitations: { invented: "model-only" } };
+    const raw = { claims: [{ ...output().claims[0], id: { private: "not-an-id" } }], limitations: { invented: "model-only" } };
     const normalized = parseRawProfileOutput(raw, input());
     expect(normalized.claims[0].id).toBe("C1");
     expect(normalized.limitations).toEqual([]);
@@ -179,8 +182,8 @@ describe("user profile extraction design contract", () => {
     expect(() => parseRawProfileOutput({ ...raw, inventedField: "must-not-strip" }, input())).toThrow("PROFILE_OUTPUT_SCHEMA_INVALID");
   });
   it("rejects personality in raw and canonical outputs without alias conversion", () => {
-    const legacy = { ...output(), claims: [{ ...output().claims[0], kind: "personality" }] };
-    expect(() => parseRawProfileOutput(legacy, input())).toThrow("PROFILE_OUTPUT_SCHEMA_INVALID");
+    const legacy = { claims: [{ ...output().claims[0], kind: "personality" }], limitations: [] };
+    expect(parseRawProfileOutput(legacy, input())).toMatchObject({ claims: [], failedClaims: [{ claim: legacy.claims[0], errors: [{ stage: "output_schema", errorCode: "PROFILE_OUTPUT_SCHEMA_INVALID" }] }] });
     expect(() => validateProfile(legacy, input())).toThrow("PROFILE_OUTPUT_SCHEMA_INVALID");
   });
   it("keeps exact safe diagnostics for provider, JSON, schema, claims and source rechecks", async () => {
@@ -188,8 +191,7 @@ describe("user profile extraction design contract", () => {
       { stage: "model_request", errorCode: "ZCODE_TIMEOUT", error: Object.assign(new Error("private-provider-detail"), { code: "ZCODE_TIMEOUT" }) },
       { stage: "model_request", errorCode: "PROFILE_MODEL_REQUEST_FAILED", error: Object.assign(new Error("private-provider-detail"), { code: "PRIVATE_CREDENTIAL_VALUE" }) },
       { stage: "json_parse", errorCode: "PROFILE_JSON_INVALID", content: "private-invalid-json" },
-      { stage: "output_schema", errorCode: "PROFILE_OUTPUT_SCHEMA_INVALID", content: JSON.stringify({ claims: [{ ...output().claims[0], kind: "private-invalid-kind" }] }), path: "claims.0.kind" },
-      { stage: "claim_validation", errorCode: "PROFILE_REFERENCE_INVALID", content: JSON.stringify({ claims: [output().claims[0], { ...output().claims[0], evidenceIds: ["private-foreign-evidence"] }] }), path: "claims.1.evidenceIds.0" },
+      { stage: "output_schema", errorCode: "PROFILE_OUTPUT_SCHEMA_INVALID", content: JSON.stringify({ claims: "private-invalid-claims" }), path: "claims" },
     ];
     for (const value of cases) {
       const d = deps();
@@ -198,7 +200,7 @@ describe("user profile extraction design contract", () => {
       const result = await extractProfile(d);
       expect(result).toMatchObject({ status: "failed", errorCode: value.errorCode, diagnostic: { stage: value.stage, errorCode: value.errorCode, actionRunId: "fixture-run" } });
       if (result.status !== "failed") throw new Error("Expected failed extraction");
-      if (value.path) expect(result.diagnostic.issues).toContainEqual({ path: value.path, code: value.stage === "output_schema" ? "invalid_value" : "custom" });
+      if (value.path) expect(result.diagnostic.issues).toContainEqual({ path: value.path, code: "invalid_type" });
       expect(result.revision).toBeUndefined();
       expect(JSON.stringify(result.diagnostic)).not.toContain("private-");
       expect(JSON.stringify(result.diagnostic)).not.toContain("PRIVATE_CREDENTIAL_VALUE");
@@ -211,7 +213,8 @@ describe("user profile extraction design contract", () => {
   });
   it("defaults missing counter references without repairing a conflicting claim", () => {
     const { counterEvidenceIds: _counter, ...claim } = output().claims[0];
-    expect(() => parseRawProfileOutput({ claims: [{ ...claim, status: "conflicting" }] }, input())).toThrow("PROFILE_CONFLICT_INVALID");
+    const original = { ...claim, status: "conflicting" };
+    expect(parseRawProfileOutput({ claims: [original] }, input())).toMatchObject({ claims: [], failedClaims: [{ id: "C1", claim: original, errors: [{ errorCode: "PROFILE_CONFLICT_INVALID" }] }] });
   });
 
   it("renders per-kind original evidence and preserves correction background without citable IDs", () => {
@@ -269,14 +272,9 @@ describe("user profile extraction design contract", () => {
         for (const id of allowed) expect(parseRawProfileOutput({ claims: [{ ...claim, [field]: [id] }] }, value).claims).toHaveLength(1);
         for (const id of [...ineligible, "MISSING"]) {
           const result = { claims: [{ ...claim, [field]: [id] }] };
-          try {
-            parseRawProfileOutput(result, value);
-            throw new Error("Expected invalid raw reference");
-          } catch (error) {
-            expect(error).toBeInstanceOf(RequesterProfileError);
-            if (!(error instanceof RequesterProfileError)) throw error;
-            expect(error.diagnostic).toEqual({ stage: "claim_validation", errorCode: id === "MISSING" ? "PROFILE_REFERENCE_INVALID" : "PROFILE_ROLE_UNVERIFIED", issues: [{ path: `claims.0.${field}.0`, code: "custom" }] });
-          }
+          const partition = parseRawProfileOutput(result, value);
+          expect(partition.claims).toEqual([]);
+          expect(partition.failedClaims).toEqual([{ id: "C1", claim: result.claims[0], errors: [{ stage: "claim_validation", errorCode: id === "MISSING" ? "PROFILE_REFERENCE_INVALID" : "PROFILE_ROLE_UNVERIFIED", issues: [{ path: `claims.0.${field}.0`, code: "custom" }] }] }]);
         }
       }
     }
@@ -287,9 +285,9 @@ describe("user profile extraction design contract", () => {
     const stored = output();
     Object.assign(stored.claims[0], { kind: "needs", basis: "explicit" });
     expect(validateProfile(stored, value).claims[0].evidenceIds).toEqual(["E1", "E2"]);
-    expect(() => parseRawProfileOutput(stored, value)).toThrow("PROFILE_ROLE_UNVERIFIED");
+    expect(parseRawProfileOutput({ claims: stored.claims }, value)).toMatchObject({ claims: [], failedClaims: [{ errors: [{ errorCode: "PROFILE_ROLE_UNVERIFIED" }] }] });
   });
-  it("rejects the whole new profile on an ineligible needs counter reference without retry or partial publication", async () => {
+  it("keeps valid observations and quarantines an ineligible needs counter reference without retry", async () => {
     const first = await extractProfile(deps());
     const value = input();
     value.evidence.push({ id: "OTHER", ticketKey: "T2", kind: "message", role: "other", text: "背景更正", version: "1" });
@@ -297,16 +295,15 @@ describe("user profile extraction design contract", () => {
     result.claims.push({ ...result.claims[0], id: "C2", kind: "needs", basis: "explicit", status: "conflicting", evidenceIds: ["E1"], counterEvidenceIds: ["OTHER"] });
     const d = deps(value, result);
     const next = await extractProfile({ ...d, previous: first.revision });
-    expect(next.status).toBe("failed");
-    if (next.status !== "failed") throw new Error("Expected failed extraction");
-    expect(next.diagnostic).toMatchObject({ stage: "claim_validation", errorCode: "PROFILE_ROLE_UNVERIFIED", issues: [{ path: "claims.1.counterEvidenceIds.0", code: "custom" }] });
-    expect(next.revision).toEqual(first.revision);
+    expect(next.status).toBe("ready");
+    expect(next.revision?.output.claims).toEqual([result.claims[0]]);
+    expect(next.revision?.output.failedClaims).toEqual([{ id: "C2", claim: result.claims[1], errors: [{ stage: "claim_validation", errorCode: "PROFILE_ROLE_UNVERIFIED", issues: [{ path: "claims.1.counterEvidenceIds.0", code: "custom" }] }] }]);
     expect(d.client.createJsonCompletion).toHaveBeenCalledOnce();
   });
   it("sends the derived evidence package in one call and accepts no claims", async () => {
     const value = input();
     value.evidence.push({ id: "BACKGROUND_ONLY_ID", ticketKey: "T1", kind: "message", role: "other", text: "客服背景", version: "1" });
-    const d = deps(value, { claims: [], limitations: [] });
+    const d = deps(value, { claims: [], failedClaims: [], limitations: [] });
     const result = await extractProfile(d);
     expect(result.status).toBe("ready");
     expect(result.revision?.output.claims).toEqual([]);
@@ -329,14 +326,8 @@ describe("user profile extraction design contract", () => {
   it("requires nonempty summary only on new raw claims and keeps the exact safe field path", () => {
     const { summary: _summary, ...claim } = output().claims[0];
     for (const fields of [{}, { summary: "" }, { summary: "   " }, { summary: null }, { summary: 7 }]) {
-      try {
-        parseRawProfileOutput({ claims: [{ ...claim, ...fields }] }, input());
-        throw new Error("Expected invalid raw summary");
-      } catch (error) {
-        expect(error).toBeInstanceOf(RequesterProfileError);
-        if (!(error instanceof RequesterProfileError)) throw error;
-        expect(error.diagnostic).toMatchObject({ stage: "output_schema", errorCode: "PROFILE_OUTPUT_SCHEMA_INVALID", issues: [{ path: "claims.0.summary" }] });
-      }
+      const original = { ...claim, ...fields };
+      expect(parseRawProfileOutput({ claims: [original] }, input())).toMatchObject({ claims: [], failedClaims: [{ id: "C1", claim: original, errors: [{ stage: "output_schema", errorCode: "PROFILE_OUTPUT_SCHEMA_INVALID", issues: [{ path: "claims.0.summary" }] }] }] });
     }
     const canonical = { claims: [{ ...claim, id: "C7" }], limitations: [] };
     expect(validateProfile(canonical, input()).claims).toEqual(canonical.claims);
@@ -353,6 +344,86 @@ describe("user profile extraction design contract", () => {
     expect(prompt).toContain("空泛赞美");
     expect(prompt).toContain("不为凑字数硬截断词句");
     expect(prompt).toContain("复用同一组 evidenceIds 和 counterEvidenceIds");
+  });
+
+  it("collects every failed item and retains valid observations with original IDs and diagnostics", () => {
+    const value = input();
+    value.evidence.push({ id: "OTHER", ticketKey: "T2", kind: "message", role: "other", text: "客服背景", version: "1" });
+    const good = { ...output().claims[0], basis: "explicit", evidenceIds: ["E1"] };
+    const { summary: _summary, ...missingSummary } = good;
+    const raw = { claims: [
+      { ...good, id: { model: "ignored" } },
+      { ...good, basis: "repeated" },
+      { ...good, evidenceIds: ["OTHER"] },
+      { ...good, status: "conflicting" },
+      missingSummary,
+      { ...good, inventedField: { original: true } },
+      null,
+      { ...good, summary: "  按场景核对  " },
+    ] };
+    const original = structuredClone(raw);
+    const result = parseRawProfileOutput(raw, value);
+    expect(result.claims.map(claim => claim.id)).toEqual(["C1", "C8"]);
+    expect(result.claims[1].summary).toBe("按场景核对");
+    expect(result.failedClaims.map(claim => claim.id)).toEqual(["C2", "C3", "C4", "C5", "C6", "C7"]);
+    expect(result.failedClaims.map(claim => claim.claim)).toEqual(raw.claims.slice(1, 7));
+    expect(result.failedClaims.map(claim => claim.errors[0].errorCode)).toEqual([
+      "PROFILE_REPETITION_UNSUPPORTED", "PROFILE_ROLE_UNVERIFIED", "PROFILE_CONFLICT_INVALID",
+      "PROFILE_OUTPUT_SCHEMA_INVALID", "PROFILE_OUTPUT_SCHEMA_INVALID", "PROFILE_OUTPUT_SCHEMA_INVALID",
+    ]);
+    expect(result.failedClaims.map(claim => claim.errors[0].issues?.[0]?.path)).toEqual([
+      "claims.1.basis", "claims.2.evidenceIds.0", "claims.3.counterEvidenceIds", "claims.4.summary", "claims.5", "claims.6",
+    ]);
+    expect(validateProfile(result, value)).toEqual(result);
+    expect(raw).toEqual(original);
+  });
+  it("quarantines valid JSON primitives and malformed claim fields individually", () => {
+    const claims = [false, 7, "claim", ["E1"], { summary: "缺少字段" }, { ...output().claims[0], evidenceIds: "E1" }];
+    const result = parseRawProfileOutput({ claims }, input());
+    expect(result.claims).toEqual([]);
+    expect(result.failedClaims.map(claim => claim.claim)).toEqual(claims);
+    expect(result.failedClaims.map(claim => claim.id)).toEqual(["C1", "C2", "C3", "C4", "C5", "C6"]);
+  });
+  it("keeps malformed top-level output and source membership fatal", () => {
+    for (const value of [null, 7, [], {}, { claims: null }, { claims: {} }, { claims: [], failedClaims: [] }, { claims: Array.from({ length: 21 }, () => null) }]) {
+      expect(() => parseRawProfileOutput(value, input())).toThrow(RequesterProfileError);
+    }
+    const invalid = input(); invalid.evidence.push(invalid.evidence[0]);
+    expect(() => parseRawProfileOutput({ claims: [null, output().claims[0]] }, invalid)).toThrow("PROFILE_INPUT_INVALID");
+    expect(() => partitionProfileClaims(output(), invalid)).toThrow("PROFILE_INPUT_INVALID");
+  });
+  it("partitions later independent-event failures without changing existing quarantine or stable paths", () => {
+    const good = { ...output().claims[0], basis: "explicit", evidenceIds: ["E1"] };
+    const value = parseRawProfileOutput({ claims: [good, null, output().claims[0], good] }, input());
+    const original = structuredClone(value);
+    const events = new Map([["T1", "one-event"], ["T2", "one-event"]]);
+    const result = partitionProfileClaims(value, input(), events);
+    expect(result.claims.map(claim => claim.id)).toEqual(["C1", "C4"]);
+    expect(result.failedClaims.map(claim => claim.id)).toEqual(["C2", "C3"]);
+    expect(result.failedClaims[0]).toEqual(value.failedClaims[0]);
+    expect(result.failedClaims[1]).toEqual({ id: "C3", claim: value.claims[1], errors: [{ stage: "claim_validation", errorCode: "PROFILE_EVENTS_NOT_INDEPENDENT", issues: [{ path: "claims.2.basis", code: "custom" }] }] });
+    expect(validateProfile(result, input(), events)).toEqual(result);
+    expect(value).toEqual(original);
+    expect(() => validateProfile(value, input(), events)).toThrow("PROFILE_EVENTS_NOT_INDEPENDENT");
+  });
+  it("retains exact original model JSON when known events reject a repeated observation in one call", async () => {
+    const raw = { ...output().claims[0], id: { modelOnly: true }, summary: "  原始摘要  ", counterEvidenceIds: [] };
+    const d = deps();
+    d.client.createJsonCompletion.mockResolvedValueOnce({ content: JSON.stringify({ claims: [raw] }), model: "fixture" });
+    const result = await extractProfile({ ...d, events: new Map([["T1", "same"], ["T2", "same"]]) });
+    expect(result.status).toBe("ready");
+    expect(result.revision?.output).toMatchObject({ claims: [], failedClaims: [{ id: "C1", claim: raw, errors: [{ errorCode: "PROFILE_EVENTS_NOT_INDEPENDENT" }] }] });
+    expect(d.client.createJsonCompletion).toHaveBeenCalledOnce();
+  });
+  it("keeps duplicate quarantine IDs and excessive combined claims fatal", () => {
+    const failed = { id: "C2", claim: null, errors: [{ stage: "output_schema", errorCode: "PROFILE_OUTPUT_SCHEMA_INVALID" }] };
+    const value = { ...output(), failedClaims: [failed] };
+    expect(validateProfile(value, input()).failedClaims).toEqual([failed]);
+    for (const validate of [validateProfile, partitionProfileClaims]) {
+      expect(() => validate({ ...value, failedClaims: [{ ...failed, id: "C1" }] }, input())).toThrow("PROFILE_DUPLICATE_CLAIM");
+      expect(() => validate({ ...value, failedClaims: Array.from({ length: 20 }, (_, index) => ({ ...failed, id: `Q${index}` })) }, input())).toThrow("PROFILE_OUTPUT_SCHEMA_INVALID");
+    }
+    expect(validateProfile({ claims: output().claims, limitations: [] }, input()).failedClaims).toEqual([]);
   });
 
 });

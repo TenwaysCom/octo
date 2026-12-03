@@ -4,7 +4,7 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
 import type { JsonCompletionClient } from "../../adapters/ai/json-completion-client.js";
-import { extractProfile, profileFingerprint, profileInputSchema, profileOutputSchema, renderProfilePrompt, PROFILE_PROMPT, validateProfile, type ProfileInput } from "../../domain/user-profile-extractor.js";
+import { extractProfile, profileFingerprint, profileInputSchema, profileOutputSchema, renderProfilePrompt, PROFILE_PROMPT, validateProfile, partitionProfileClaims, type ProfileInput } from "../../domain/user-profile-extractor.js";
 
 import { logger } from "../../logger.js";
 import { RequesterProfileError, requesterProfileDiagnostic, requesterProfileDiagnosticSchema, requesterProfileLogModel, safeRequesterProfileCode, type RequesterProfileStage } from "../../domain/requester-profile-error.js";
@@ -155,7 +155,7 @@ export function chunkProfileInput(input: ProfileInput, limits: AnalysisLimits = 
   return chunks;
 }
 export function validateTraits(value: unknown, input: ProfileInput, events = new Map<string, string>()): Traits {
-  return validateProfile(value, input, events);
+  return partitionProfileClaims(value, input, events);
 }
 export function validateImprovements(value: unknown, input: ProfileInput): Improvements {
   const output = parse(improvementsSchema, value, "IMPROVEMENTS_OUTPUT_INVALID");
@@ -243,7 +243,13 @@ export async function analyzeSubject({ subject: rawSubject, source, runtime, out
     let cached: unknown;
     try { cached = JSON.parse(await readFile(cachePath, "utf8")); } catch (error) { if (!(error instanceof SyntaxError) && !(error && typeof error === "object" && "code" in error && error.code === "ENOENT")) throw error; }
     const cache = z.object({ cacheKey: text, status: z.literal("ready"), result: z.unknown(), stage: stageSchema }).safeParse(cached);
-    if (cache.success && cache.data.cacheKey === cacheKey) { const result = validate(cache.data.result); stages.push({ ...cache.data.stage, cacheHit: true, durationMs: 0 }); return result; }
+    if (cache.success && cache.data.cacheKey === cacheKey && (name !== "final-traits" || stages.every(stage => stage.cacheHit))) {
+      const result = validate(cache.data.result);
+      if (!extract || (result as Traits).failedClaims.length === 0) {
+        stages.push({ ...cache.data.stage, cacheHit: true, durationMs: 0 });
+        return result;
+      }
+    }
     const actionRunId = `profile-${subjectAlias}-${name}-${cacheKey.slice(0, 8)}`;
     const stage: AnalysisStage = { actionRunId, name, provider: runtime.provider, configuredModel: runtime.configuredModel, startedAt: new Date().toISOString(), status: "running", cacheHit: false, diagnostics: null };
     stages.push(stage);
@@ -258,7 +264,7 @@ export async function analyzeSubject({ subject: rawSubject, source, runtime, out
     try {
       let result: T;
       if (extract) {
-        const extracted = await runtime.extractor.extractProfile({ client, input: stageInput, actionRunId, now: () => new Date(), readCurrentFingerprint: async () => { await checkCurrent(); return runtime.extractor.profileFingerprint(stageInput); } });
+        const extracted = await runtime.extractor.extractProfile({ client, input: stageInput, events, actionRunId, now: () => new Date(), readCurrentFingerprint: async () => { await checkCurrent(); return runtime.extractor.profileFingerprint(stageInput); } });
         if (extracted.status === "failed") throw new RequesterProfileError(extracted.diagnostic);
         if (extracted.status === "superseded") throw new RequesterProfileError({ stage: "source_recheck", errorCode: "SOURCE_BUNDLE_CHANGED", actionRunId });
         failureStage = "claim_validation";
@@ -280,10 +286,11 @@ export async function analyzeSubject({ subject: rawSubject, source, runtime, out
       const traits = await runStage("single-traits", input, "", value => validateTraits(value, input, events), true);
       const generatedAt = stages[0]?.generatedAt;
       if (!generatedAt) fail("PROFILE_GENERATION_TIME_MISSING");
-      return { ...base, status: "complete" as const, generatedAt, traits, limitations: traits.limitations, validation: { structure: "passed", references: "passed", independentEvents: "checked-by-exported-event-key", semanticReview: "required" }, ...summary() };
+      return { ...base, status: "complete" as const, generatedAt, traits, limitations: traits.limitations, validation: { structure: traits.failedClaims.length ? "partial" : "passed", references: traits.failedClaims.length ? "partial" : "passed", independentEvents: "checked-by-exported-event-key", semanticReview: "required" }, ...summary() };
     }
     const results: Traits[] = [];
     for (const [index, chunk] of chunks.entries()) results.push(await runStage(`chunk-${index + 1}-traits`, chunk, "", value => validateTraits(value, chunk, events), true));
+    const intermediateFailedClaims = results.flatMap((result, index) => result.failedClaims.map(claim => ({ ...claim, id: `chunk-${index + 1}:${claim.id}` })));
     const candidates = consolidationCandidates(results), reduced = reduceInput(input, candidates);
     reduced.limitations = [...new Set([...reduced.limitations, ...results.flatMap(result => result.limitations)])];
     const context = finalContext(reduced, candidates, limits.maxFinalChars);
@@ -293,7 +300,8 @@ export async function analyzeSubject({ subject: rawSubject, source, runtime, out
     // Current requester profiles contain observations only; improvements are no longer generated.
     const generatedAt = stages.find(stage => stage.name === "final-traits")?.generatedAt;
     if (!generatedAt) fail("PROFILE_GENERATION_TIME_MISSING");
-    return { ...base, status: "complete" as const, generatedAt, traits, limitations: traits.limitations, validation: { structure: "passed", references: "passed", independentEvents: "checked-by-exported-event-key", semanticReview: "required" }, ...summary() };
+    const hasRejectedClaims = intermediateFailedClaims.length > 0 || traits.failedClaims.length > 0;
+    return { ...base, status: "complete" as const, generatedAt, traits, intermediateFailedClaims, limitations: traits.limitations, validation: { structure: hasRejectedClaims ? "partial" : "passed", references: hasRejectedClaims ? "partial" : "passed", independentEvents: "checked-by-exported-event-key", semanticReview: "required" }, ...summary() };
   } catch (error) {
     const diagnostic = requesterProfileDiagnostic(error, "analysis");
     logger.error({ layer: "server", module: "requester-profiles", subjectAlias, provider: requesterProfileLogModel(runtime.provider), configuredModel: requesterProfileLogModel(runtime.configuredModel), ...diagnostic }, "REQUESTER_PROFILE_ANALYSIS_FAILED");

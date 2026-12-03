@@ -1,8 +1,8 @@
-import type { Kysely } from "kysely";
+import { sql, type Kysely } from "kysely";
 import { z } from "zod";
 import { getSharedDatabase } from "./database.js";
 import type { DatabaseSchema } from "./schema.js";
-import { requesterProfileCoverageSchema, requesterProfileCurrentSchema, requesterProfileLastUpdateSchema, requesterProfileResultSchema, requesterProfileSourceManifestSchema } from "../../domain/requester-profile.js";
+import { requesterProfileCoverageSchema, requesterProfileCurrentSchema, requesterProfileFailedClaimSchema, requesterProfileLastUpdateSchema, requesterProfileResultSchema, requesterProfileSourceManifestSchema } from "../../domain/requester-profile.js";
 
 const text = z.string().trim().min(1);
 const timestamp = z.iso.datetime({ offset: true }).transform(value => new Date(value).toISOString());
@@ -29,6 +29,11 @@ export const saveRequesterProfileSchema = z.strictObject({
   if (Date.parse(value.generatedAt) < Date.parse(value.sourceObservedAt)) context.addIssue({ code: "custom", message: "Result predates source" });
 });
 export type SaveRequesterProfile = z.infer<typeof saveRequesterProfileSchema>;
+const rejectedClaimsSchema = z.strictObject({
+  scopeKey: text, requesterId: text, sourceScope: sourceScopeSchema, attemptedAt: timestamp,
+  failedClaims: z.array(requesterProfileFailedClaimSchema).min(1).max(100_000), scheduledPeriod: scheduledPeriodSchema.optional(),
+}).refine(value => new Set(value.failedClaims.map(claim => claim.id)).size === value.failedClaims.length, "Duplicate rejected claim");
+export type SaveRejectedRequesterProfile = z.infer<typeof rejectedClaimsSchema>;
 const json = (value: unknown) => typeof value === "string" ? JSON.parse(value) : value;
 
 /** One row per configured source identity. No run or historical-result storage. */
@@ -37,13 +42,14 @@ export class PostgresRequesterProfileStore {
 
   async getCurrent(scopeKey: string, requesterId: string) {
     const row = await this.db.selectFrom("requester_profiles").selectAll().where("scope_key", "=", scopeKey).where("requester_id", "=", requesterId).executeTakeFirst();
-    if (!row || row.result_json === null) return undefined;
-    const result = requesterProfileResultSchema.parse(json(row.result_json));
-    return requesterProfileCurrentSchema.parse({
+    if (!row || row.result_json === null || row.generated_at === null) return undefined;
+    const { failedClaims, ...result } = requesterProfileResultSchema.parse(json(row.result_json));
+    const current = requesterProfileCurrentSchema.parse({
       ...result, requesterId: row.requester_id, sourceScope: { baseId: row.base_id, tableId: row.table_id },
       generatedAt: row.generated_at, sourceObservedAt: row.source_observed_at, model: row.model, methodVersion: row.method_version,
       coverage: json(row.coverage_json), lastUpdate: { status: row.last_update_status, attemptedAt: row.last_attempted_at, errorCode: row.last_error_code },
     });
+    return { ...current, failedClaims };
   }
 
   async getLatestUpdate(scopeKey: string, requesterId: string) {
@@ -85,7 +91,7 @@ export class PostgresRequesterProfileStore {
   }
 
   async listCurrentRequesterIds(scopeKey: string): Promise<string[]> {
-    const rows = await this.db.selectFrom("requester_profiles").select("requester_id").where("scope_key", "=", scopeKey).where("result_json", "is not", null).orderBy("requester_id").execute();
+    const rows = await this.db.selectFrom("requester_profiles").select("requester_id").where("scope_key", "=", scopeKey).where("result_json", "is not", null).where("generated_at", "is not", null).orderBy("requester_id").execute();
     return rows.map(row => row.requester_id);
   }
 
@@ -117,6 +123,28 @@ export class PostgresRequesterProfileStore {
     };
     const row = await this.db.insertInto("requester_profiles").values({ scope_key: value.scopeKey, requester_id: value.requesterId, last_scheduled_period: value.scheduledPeriod ?? null, last_selected_period: null, ...fields })
       .onConflict(conflict => conflict.columns(["scope_key", "requester_id"]).doUpdateSet(fields).where("requester_profiles.last_attempted_at", "<=", value.attemptedAt))
+      .returning("requester_id").executeTakeFirst();
+    return row !== undefined;
+  }
+
+  /** Quarantine the current attempt without restoring or replacing any accepted source data. */
+  async saveRejectedClaims(input: SaveRejectedRequesterProfile): Promise<boolean> {
+    const value = rejectedClaimsSchema.parse(input);
+    const empty = { schemaVersion: 1, claims: [], evidence: [], limitations: [], failedClaims: value.failedClaims };
+    const lastUpdate = {
+      last_update_status: "failed", last_attempted_at: value.attemptedAt,
+      last_error_code: "PROFILE_CLAIM_VALIDATION_FAILED", updated_at: value.attemptedAt,
+      ...(value.scheduledPeriod ? { last_scheduled_period: value.scheduledPeriod } : {}),
+    };
+    const row = await this.db.insertInto("requester_profiles").values({
+      scope_key: value.scopeKey, requester_id: value.requesterId, base_id: value.sourceScope.baseId, table_id: value.sourceScope.tableId,
+      result_json: JSON.stringify(empty), coverage_json: null, source_manifest_json: null, input_fingerprint: null,
+      generated_at: null, source_observed_at: null, model: null, method_version: null,
+      last_scheduled_period: value.scheduledPeriod ?? null, last_selected_period: null, ...lastUpdate,
+    }).onConflict(conflict => conflict.columns(["scope_key", "requester_id"]).doUpdateSet({
+      ...lastUpdate,
+      result_json: sql`jsonb_set(coalesce(requester_profiles.result_json, ${JSON.stringify(empty)}::jsonb), '{failedClaims}', ${JSON.stringify(value.failedClaims)}::jsonb, true)`,
+    }).where("requester_profiles.last_attempted_at", "<=", value.attemptedAt))
       .returning("requester_id").executeTakeFirst();
     return row !== undefined;
   }

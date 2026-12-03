@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { JsonCompletionClient } from "../adapters/ai/json-completion-client.js";
-import { requesterProfileClaimSchema, validateRequesterProfileClaims } from "./requester-profile.js";
+import { requesterProfileClaimSchema, requesterProfileFailedClaimSchema, validateRequesterProfileClaimPartition, validateRequesterProfileClaims } from "./requester-profile.js";
 import { RequesterProfileError, profileClaimError, requesterProfileDiagnostic, type RequesterProfileDiagnostic, type RequesterProfileStage } from "./requester-profile-error.js";
 
 // Design-validation prototype: no routes, database writes or scheduler wiring.
@@ -19,7 +19,8 @@ export const profileInputSchema = z.object({
 }).strict();
 export type ProfileInput = z.infer<typeof profileInputSchema>;
 export const profileOutputSchema = z.strictObject({
-  claims: z.array(requesterProfileClaimSchema).max(20), limitations: z.array(z.string()),
+  claims: z.array(requesterProfileClaimSchema).max(20),
+  failedClaims: z.array(requesterProfileFailedClaimSchema).max(20).default([]), limitations: z.array(z.string()),
 });
 export type ProfileOutput = z.infer<typeof profileOutputSchema>;
 // Only these two model-owned extras are ignored. Every other unknown field is rejected.
@@ -28,24 +29,71 @@ const rawClaimSchema = requesterProfileClaimSchema.omit({ id: true }).extend({
   id: z.unknown().optional(), counterEvidenceIds: z.array(z.string().min(1)).default([]),
 }).transform(({ id: _ignoredId, ...claim }) => claim);
 export const rawProfileOutputSchema = z.strictObject({
-  claims: z.array(rawClaimSchema).max(20), limitations: z.unknown().optional(),
+  claims: z.array(z.json()).max(20), limitations: z.unknown().optional(),
 });
-export function parseRawProfileOutput(value: unknown, input: ProfileInput): ProfileOutput {
+function claimDiagnostic(error: unknown, stage: RequesterProfileStage, index: number): RequesterProfileDiagnostic {
+  const diagnostic = requesterProfileDiagnostic(error, stage);
+  return {
+    stage: diagnostic.stage, errorCode: diagnostic.errorCode,
+    ...(diagnostic.issues ? { issues: diagnostic.issues.map(issue => ({ ...issue, path: issue.path === "$" ? `claims.${index}` : issue.path.replace(/^claims\.0(?=\.|$)/, `claims.${index}`) })) } : {}),
+  };
+}
+function canonicalClaimIndex(id: string, fallback: number): number {
+  return /^C([1-9]|1\d|20)$/.test(id) ? Number(id.slice(1)) - 1 : fallback;
+}
+/** Partition new model claims without changing their statements, basis, status or original indices. */
+export function parseRawProfileOutput(value: unknown, input: ProfileInput, events?: ReadonlyMap<string, string>): ProfileOutput {
   const raw = rawProfileOutputSchema.safeParse(value);
   if (!raw.success) throw new RequesterProfileError(requesterProfileDiagnostic(raw.error, "output_schema"));
+  validateProfile({ claims: [], limitations: [] }, input, events);
   const allowedEvidenceIdsByKind = profileEvidencePolicy(input);
   const knownIds = new Set(input.evidence.map(item => item.id));
-  for (const [claimIndex, claim] of raw.data.claims.entries()) {
-    const allowedIds = new Set(allowedEvidenceIdsByKind[claim.kind]);
-    for (const field of ["evidenceIds", "counterEvidenceIds"] as const) {
-      for (const [referenceIndex, id] of claim[field].entries()) {
-        const path = `claims.${claimIndex}.${field}.${referenceIndex}`;
-        if (!knownIds.has(id)) throw profileClaimError("PROFILE_REFERENCE_INVALID", path);
-        if (!allowedIds.has(id)) throw profileClaimError("PROFILE_ROLE_UNVERIFIED", path);
+  const output: ProfileOutput = { claims: [], failedClaims: [], limitations: input.limitations };
+  for (const [index, original] of raw.data.claims.entries()) {
+    const id = `C${index + 1}`;
+    const claim = rawClaimSchema.safeParse(original);
+    if (!claim.success) {
+      const error = new z.ZodError(claim.error.issues.map(issue => ({ ...issue, path: ["claims", 0, ...issue.path] })));
+      output.failedClaims.push({ id, claim: original, errors: [claimDiagnostic(error, "output_schema", index)] });
+      continue;
+    }
+    try {
+      const allowedIds = new Set(allowedEvidenceIdsByKind[claim.data.kind]);
+      for (const field of ["evidenceIds", "counterEvidenceIds"] as const) {
+        for (const [referenceIndex, reference] of claim.data[field].entries()) {
+          const path = `claims.0.${field}.${referenceIndex}`;
+          if (!knownIds.has(reference)) throw profileClaimError("PROFILE_REFERENCE_INVALID", path);
+          if (!allowedIds.has(reference)) throw profileClaimError("PROFILE_ROLE_UNVERIFIED", path);
+        }
       }
+      const canonical = { ...claim.data, id };
+      validateProfile({ claims: [canonical], limitations: [] }, input, events);
+      output.claims.push(canonical);
+    } catch (error) {
+      if (!(error instanceof RequesterProfileError)) throw error;
+      output.failedClaims.push({ id, claim: original, errors: [claimDiagnostic(error, "claim_validation", index)] });
     }
   }
-  return validateProfile({ claims: raw.data.claims.map((claim, index) => ({ ...claim, id: `C${index + 1}` })), limitations: input.limitations }, input);
+  return validateProfile(output, input, events);
+}
+
+/** Recheck accepted canonical claims when independent-event information becomes available. */
+export function partitionProfileClaims(value: unknown, input: ProfileInput, events?: ReadonlyMap<string, string>): ProfileOutput {
+  const output = profileOutputSchema.safeParse(value);
+  if (!output.success) throw new RequesterProfileError(requesterProfileDiagnostic(output.error, "output_schema"));
+  validateRequesterProfileClaimPartition(output.data.claims, output.data.failedClaims);
+  validateProfile({ claims: [], limitations: [] }, input, events);
+  const partition: ProfileOutput = { ...output.data, claims: [], failedClaims: [...output.data.failedClaims] };
+  for (const [index, claim] of output.data.claims.entries()) {
+    try {
+      validateProfile({ claims: [claim], limitations: [] }, input, events);
+      partition.claims.push(claim);
+    } catch (error) {
+      if (!(error instanceof RequesterProfileError)) throw error;
+      partition.failedClaims.push({ id: claim.id, claim: z.json().parse(claim), errors: [claimDiagnostic(error, "claim_validation", canonicalClaimIndex(claim.id, index))] });
+    }
+  }
+  return validateProfile(partition, input, events);
 }
 
 export const PROFILE_PROMPT = `提问人画像提示词 v4，输入使用程序按观察类型计算的可引用原始证据清单，每条同时生成摘要和完整陈述。
@@ -108,6 +156,7 @@ export function profileFingerprint(input: ProfileInput): string {
 export function validateProfile(output: unknown, input: ProfileInput, events?: ReadonlyMap<string, string>): ProfileOutput {
   const result = profileOutputSchema.safeParse(output);
   if (!result.success) throw new RequesterProfileError(requesterProfileDiagnostic(result.error, "output_schema"));
+  validateRequesterProfileClaimPartition(result.data.claims, result.data.failedClaims);
   const refs = new Map(input.evidence.map(evidence => [evidence.id, evidence]));
   const tickets = new Set(input.tickets.map(ticket => ticket.key));
   if (refs.size !== input.evidence.length || tickets.size !== input.tickets.length || input.evidence.some(item => !tickets.has(item.ticketKey))) {
@@ -125,6 +174,7 @@ export async function extractProfile(deps: {
   client: JsonCompletionClient; input: ProfileInput; previous?: ProfileRevision;
   actionRunId: string; now: () => Date;
   readCurrentFingerprint: () => Promise<string>;
+  events?: ReadonlyMap<string, string>;
 }): Promise<
   | { status: "ready" | "unchanged"; revision: ProfileRevision }
   | { status: "superseded"; revision?: undefined }
@@ -132,7 +182,7 @@ export async function extractProfile(deps: {
 > {
   const input = profileInputSchema.parse(deps.input);
   // Validate membership before sending any evidence to the model.
-  validateProfile({ claims: [], limitations: [] }, input);
+  validateProfile({ claims: [], limitations: [] }, input, deps.events);
   const fingerprint = profileFingerprint(input);
   const currentKeys = new Set(input.tickets.map(ticket => ticket.key));
   // Never return an old summary containing a removed/reassigned source, even
@@ -157,7 +207,7 @@ export async function extractProfile(deps: {
     stage = "json_parse";
     const raw: unknown = JSON.parse(result.content);
     stage = "output_schema";
-    const output = parseRawProfileOutput(raw, input);
+    const output = parseRawProfileOutput(raw, input, deps.events);
     stage = "source_recheck";
     if (await deps.readCurrentFingerprint() !== fingerprint) return { status: "superseded" };
     return { status: "ready", revision: { subjectKey: input.subjectKey, accessScope: input.accessScope, fingerprint, generatedAt: deps.now().toISOString(), output, model: result.model, sourceTicketKeys: [...currentKeys].sort(), methodVersion: input.methodVersion } };

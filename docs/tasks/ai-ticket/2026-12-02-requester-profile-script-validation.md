@@ -2,7 +2,7 @@
 title: "TEN-183：当前提问人画像存储、API 与月度刷新"
 module: ai-ticket
 status: in_progress
-requirement_version: 7
+requirement_version: 8
 created_on: 2026-12-02
 updated_on: 2026-12-03
 closed_on: null
@@ -16,13 +16,13 @@ related:
 
 ## 目标
 
-按用户已确认的 v7 设计，在 Octo Server 用单张 requester_profiles 表保存当前提问人画像，提供仅按 requesterId 读取当前结果的接口，接通生成脚本、月度 Worker 与 DSH 现有展示。正式数据库全量验证仍由用户手工执行；v7仅更新Octo Server，不执行正式画像生成、不启用自动任务，DSH由独立优化任务处理。
+按用户已确认的 v8 设计，在 Octo Server 同一张 requester_profiles 表中分开保存有效特点与失败特点：单条失败不阻止有效特点发布，全部特点失败时保留当前数据库中的有效旧结果。保持仅按 requesterId 读取的既有公开 GET 契约。v8 仅为本地候选，尚未提交或发布；不执行真实模型或正式画像写入，不启用自动任务，不增加失败者选择参数或自动修复/重试，DSH 不在本轮范围。
 
 ## 验收标准
 
-- [x] AC1 只有一张画像表，每(scope_key,requester_id)保留一份当前成功结果；原子覆盖、失败保留、并发旧任务不得覆盖新结果，无历史run/batch表。
-- [x] AC2 GET /api/web/requester-profiles/:requesterId 只按原始ID读取，来源由服务端配置；Web session、platformLists及配置来源校验；不接收record/base/table，不查历史、统计或LLM。
-- [x] AC3 result_json仅schemaVersion、claims、evidence、limitations；三类communication/needs/behavior，有原文、角色、独立事件及不同表达校验，依据包含必要工单编号/标题/日期，不依赖历史接口。improvements排除。
+- [x] AC1 v8候选复核：只有一张画像表，每(scope_key,requester_id)保留一份当前结果及最近隔离诊断；有效结果原子覆盖，整次失败保留有效旧结果，全失败特点按AC16处理；旧任务不得覆盖新结果，无历史run/batch表。
+- [x] AC2 v8候选复核：GET /api/web/requester-profiles/:requesterId 仍只按原始ID读取，来源/会话/权限规则不变，不查历史、统计或LLM；仅返回有效claims及原有元数据，不返回failedClaims，诊断行返回404，不改DSH。
+- [x] AC3 v8候选复核：result_json为schemaVersion、claims、failedClaims、evidence、limitations；failedClaims默认[]，每项为程序id、原始claim JSON及安全errors，不含actionRunId。有效claims仍严格检查communication/needs/behavior、角色、引用、独立事件和工单定位；隔离特点不进入有效依据，improvements排除。
 - [x] AC4 limitations可选默认[]，程序根据真实资料缺口生成，去掉分块/缓存/运行过程与通用免责声明；有内容折叠，空时不显示。
 - [x] AC5 手工 --top 接受1–49整数并实际限制选择人数，非法参数在取数前失败；单人/TopN与每月1日01:00 Asia/Shanghai固定Top20任务共用生成服务；默认最近30张工单单次分析，显式full保留全部已收录历史分块分析、原始身份精确匹配、稳定排名、失败隔离、重复运行及重启恢复有测试；配置默认关闭。
 - [x] AC6 DSH生产从Octo API读取当前画像，保留原历史/统计UI；本地私有预览兼容，与新接口当前依据独立展示验证通过。
@@ -30,17 +30,26 @@ related:
 
 - [x] AC8 incremental默认，按创建或提问时间稳定取最近最多30张；实际prompt最多120000字符，超限整票减样，最新单票仍超则0调用失败；一次直接生成，不做汇总；显式full保留旧流程；所有入口及Worker一致，样本范围入程序说明，近期结论不夸大长期行为。
 
-- [x] AC9 失败分为模型调用、JSON解析、输出结构、claim依据、来源复查和保存等阶段；受控具体错误码贯穿日志及当前last_error_code，日志含有上限的安全字段路径，不记录原文/原始异常文本，不增加运行历史或DB/API字段。
-- [x] AC10 模型只提供业务claim，程序生成C1/C2，scope可选，limitations由程序生成；canonical kind仅behavior/communication/needs，personality直接拒绝，含旧字段的artifact不做兼容转换。
-- [x] AC11 常规TopN选择和incremental/full模式保留，不新增失败者模式或专用CLI参数；一条claim无效仍整人失败，不加逐条过滤、partial发布、自动修复或重试。
+- [x] AC9 v8候选复核：模型、JSON/顶层结构、来源和保存等整次错误保留原失败行为及安全具体错误码；单条结构/依据错误进入failedClaims。日志只含安全阶段、错误码和有限字段路径；不新增运行历史、DB列或公开HTTP字段。
+- [x] AC10 v8候选复核：模型只提供业务claim，程序生成C1/C2，scope可选，limitations由程序生成；有效kind仅behavior/communication/needs，personality不做别名转换，单条新输出不合规时隔离该条。
+- [x] AC11 v8替代v7整人失败规则：常规TopN选择和incremental/full模式保留，不新增失败者模式或专用CLI参数；单条无效特点隔离，其他有效特点可保存，不增加模型自动修复或重试。
 
 - [x] AC12 新生成特点同时有summary和statement，共用依据；summary非空、目标6–12字且保留必要场景，无机械截断/泛化评价；旧schemaVersion1记录缺summary仍可读。
-- [x] AC13 程序按kind计算可引用编号，背景不带编号；原模型输出越权引用整人拒绝，旧保存校验不变，默认单次及预算保持。
-- [x] AC14 每scope/requester仅一份最近失败诊断文件，保存实际最后一次调用prompt/response和安全错误；覆盖失败、成功清理、私有权限、I/O不掩盖原错误，无run历史/新DB字段。
+- [x] AC13 v8替代v7越权引用整人拒绝规则：程序按kind计算可引用编号，背景不带编号；越权引用隔离该条特点，其他有效特点仍按原规则严格校验，默认单次及预算保持。
+- [x] AC14 v8候选复核：每scope/requester仅一份最近私有诊断文件；整次失败保留最后调用，部分保存保留第一条隔离特点所属实际阶段的prompt/response与安全错误，完整有效保存/复用才清理；旧写入拒绝不动较新材料，私有权限及I/O隔离不变，无run历史/新DB列。
+
+v8受影响项已用最终候选的本地合成测试重新验证；真实模型和正式画像写入仍待用户手工验收，勾选不代表已部署或真实生成验收。
+
+- [x] AC15 混合有效/无效特点及单字段畸形均可保存有效特点；failedClaims保留原始JSON及安全逐条错误，合法零有效/零失败输出仍成功。full保留分块失败并与最终失败区分，不增加模型调用。
+- [x] AC16 全部特点失败时，原子更新数据库当前行的failedClaims及最近失败状态，保留有效结论、依据、覆盖、来源、指纹和生成元数据；无有效旧结果时仅诊断行且GET/list隐藏，来源已失效的旧结果不得恢复，较旧写入及私有材料更新受保护。
+- [x] AC17 普通手工重跑部分结果绕过当前结果复用和部分缓存，incremental仍一次生成；完整有效结果继续复用。月度部分保存含全失败也记当月完成，不产生本月重复生成循环。
+- [x] AC18 CLI区分partial与fatal failed，统计实际已保存的acceptedClaims/rejectedClaims；errors仅整次失败，claimErrors仅含requesterId/claimId/stage/errorCode，日志无原始特点。已保存partial返回applied/退出0，整次失败仍incomplete/退出1。
 
 ## 背景与范围
 
-2026-12-03 v6补充：用户确认先做错误分类和字段统一；随后明确不能增加失败者模式，旧personality不兼容直接舍弃。逐条过滤仍不实现。改提示词/字段协议会进入方法指纹，升级首次手工运行可能重新生成既有成功者；之后输入/方法不变仍复用。自动生成暂不启用。本轮沿用用户跳过验证要求，不运行测试/build/DB/模型，不自动提交部署。
+2026-12-03 v8当前要求：用户明确要求把失败特点单独保存在画像中，其他有效特点照常保存。该要求取代v6/v7不做逐条隔离及整人拒绝的限制；其余来源、安全与当前记录约束保留。本轮仅Server实现及合成验证，不执行真实模型或正式画像写入；提交与发布以实际交付记录为准。
+
+2026-12-03 v6补充（历史，逐条隔离限制已由v8替代；跳过验证仅指当轮）：用户确认先做错误分类和字段统一；随后明确不能增加失败者模式，旧personality不兼容直接舍弃。逐条过滤仍不实现。改提示词/字段协议会进入方法指纹，升级首次手工运行可能重新生成既有成功者；之后输入/方法不变仍复用。自动生成暂不启用。本轮沿用用户跳过验证要求，不运行测试/build/DB/模型，不自动提交部署。
 
 2026-12-02 v5补充：默认使用incremental模式，只分析提问人最近30张工单，120000字符预算，一次模型调用直接生成，不做分块汇总。原全量分块流程保留为显式full模式。优化画像提示词，使近期观察有范围、有依据，不夸大为长期特征。月度Top20人数、单当前结果/API及调度默认关闭不变。用户明确不用验证，本轮不运行测试、build、数据库验收或真实模型。
 
@@ -50,9 +59,13 @@ TEN-183 每月更新工单数量Top20提问人的AI画像。用户已验收单�
 
 ## 方案与决策
 
-v6为当前有效方案：一张requester_profiles，result_json仅当前结论及依据，身份与模型/方法/覆盖/来源指纹/最近更新状态随当前行保存。scope_key由服务端应用/租户及配置来源确定；本轮沿用明确单工单表的来源配置，调用方只传requesterId。没有历次run、历史画像或批次账本。生成成功原子upsert，失败只更新最近状态并保留有效结果；Worker运行保护使用数据库锁，不新增队列或历史表。
+v8为当前有效需求方案：一张requester_profiles，result_json分开保存有效claims与默认[]的failedClaims；失败项含程序id、原始claim JSON和安全errors。身份与模型/方法/覆盖/来源指纹/最近状态仍随当前行保存，scope与来源仍由Server配置，调用方只传requesterId。没有历次run、历史画像或批次账本，没有新DB列或公开HTTP字段。
 
-生成和存储属于Octo Server。DSH仅读取与展示，生产不依赖开发机私有JSON；显式本地预览可兼容既有脱敏artifact。生成模型沿用既有配置；本轮优先用已有单人真实模型输出验证新链路，不追加真实外发调用。默认限制说明从资料完整性生成，不保存模型随意生成的日期/分块诊断。
+至少一条新特点有效时原子保存有效结果及隔离特点；合法零有效/零失败输出也可成功。零有效且有失败项时，用JSONB原子更新数据库当前行的failedClaims及最近失败状态PROFILE_CLAIM_VALIDATION_FAILED，保留现有有效结果与生成/来源元数据；无有效结果则保存诊断行并从当前GET/list隐藏，不恢复已失效旧副本。整次模型、JSON/顶层结构、来源和数据库失败保留原处理，写前来源复查与旧尝试时间门禁保持。
+
+公开GET和可移植预览artifact继续只含有效特点，failedClaims不进入DSH。部分结果的普通手工重跑绕过结果复用与部分缓存；完整有效结果仍复用。月度部分保存含全失败均记当月完成，不循环生成。Worker仍用现有数据库锁，不新增队列、失败者模式或自动修复调用。
+
+生成和存储属于Octo Server。DSH仅读取与展示，生产不依赖开发机私有JSON；显式本地预览可兼容既有脱敏artifact。生成模型沿用既有配置；v8本地验证只使用合成响应，不调用真实模型或重放真实业务资料。默认限制说明从资料完整性生成，不保存模型随意生成的日期/分块诊断。
 
 此前四表/多接口提议已被用户否决；v2脚本/artifact阶段验收仅证明先前链路，不能替代v3数据库/API/Worker验收。v1将生成脚本放在DSH的方案已被替代。旧分析中的改进建议只属评审产物，不进入当前结果。
 
@@ -63,6 +76,7 @@ v6为当前有效方案：一张requester_profiles，result_json仅当前结论�
 | 2026-12-02 | v1 | superseded | 初步整理离线脚本，用户纠正仓库归属 | 生成脚本迁移到 Octo Server |
 | 2026-12-02 | v2 | done | Server 生成链路、64 项定向测试、构建、编译 CLI 合成库只读运行及实际单人读回通过；DSH 重复脚本已删除 | 仅阶段一完成；TEN-183 持久化与月度 Worker 仍待实施 |
 | 2026-12-02 | v3 | done | 单表当前结果、只ID GET、生成与月度Worker、DSH接入完成；Server148+原生PG5及单人当前结果链路通过 | 本地实现验收；正式库全量由用户手工执行，生产未部署/启用 |
+| 2026-12-03 | v8 | in_progress | 当前有效/失败特点分存策略已实现为本地候选，旧AC11/13规则superseded，受影响验收重新打开；专项77项、类型检查通过 | 尚未提交/发布；无真实模型或正式库操作，综合候选验证及真实生成另行记录 |
 
 ## v2 阶段证据（不代表 v3 已完成）
 
@@ -246,3 +260,27 @@ Guide仍5f82c9658aaacc8a615c3f5f56cb46b2263072a2、包版本0.12.2、实际Nodev
 DSH按用户最新指示不在本轮范围，其本轮摘要source/test补丁已完整撤回，6项预像核对相同，原有优化保留，没有DSH提交、重启或部署。现有失败画像未重跑；v7真实模型质量、实际摘要及引用仍待用户手工验证。新方法指纹会使下一次TopN可能重算此前成功者；失败材料仅从新代码下次失败开始留存，历史原文不可恢复。
 
 证据仅开发机忽略目录 .local/dev-evidence/ten-183/profile-v4/，正式事务/回退目录 /tmp/octo-ten183-profile-v4-release/。当前交付为Server代码及合成产物验证完成，真实生成验收仍待手工操作。
+
+
+## 2026-12-03 v8 需求变更与本地候选
+
+用户明确改为“失败特点单独保存，其余有效特点继续保存”。v7 AC11的“一条claim无效仍整人失败、不做partial发布”和AC13的“越权引用整人拒绝”已被本次需求替代（superseded），不再是当前验收规则；对应条目及存储/读取/诊断验收已重新打开，并新增AC15–AC18。既有每条有效特点的结构、引用、角色、独立事件与来源门禁不放宽。v1–v7发布、真实运行和失败证据保留为历史记录，不能按v8新策略改写其结果。
+
+本地候选将有效claims与failedClaims分开，后者保存程序ID、该条原始JSON与安全errors，不含actionRunId。full的失败分块使用chunk-N:Cx区分；公开GET及旧预览artifact只保留有效特点形状，不改DSH。零有效且存在失败项时，JSONB原子更新数据库当前行的隔离诊断与最近失败状态，保留现有有效结果和生成/来源元数据；无有效旧结果时只存诊断行，GET/list不可见。已被来源失效的旧结果不从内存副本恢复，旧尝试不得覆盖新状态。
+
+CLI新增partial、acceptedClaims、rejectedClaims及安全claimErrors；partial不计为fatal failed，只有实际获准保存才统计特点。已保存partial返回applied/退出0；模型请求、JSON/顶层结构、来源或数据库等整次错误仍返回incomplete/退出1及errors。没有新增失败者模式、选择参数、模型自动修复或自动重试。普通手工再次执行部分结果时跳过复用及部分缓存；完整有效结果仍可复用。月度部分保存包括全失败均标记当月完成，避免同月重复生成。
+
+部分保存保留第一条隔离特点所属实际模型阶段的私有prompt/response和安全诊断；显式full保留对应失败分块调用，不被后续成功汇总的原文替代。整次失败仍保存最后调用。只在完整有效保存或复用后清理；DB拒绝旧写入时不替换或清理较新文件。普通日志、HTTP及CLI不输出原始特点或原文。
+
+保存/刷新专项本地验证：6个文件77项通过，其中原生PostgreSQL8项、pg-mem存储6项、刷新31项、factory8项、controller7项、CLI17项；Server tsc --noEmit及git diff --check通过。覆盖混合特点、单字段畸形、全部失败保留/隐藏、来源失效不恢复、旧写入拒绝、手工重试、月度防重、公开接口兼容、私有调用留存及CLI状态。仅使用合成模型响应和本机隔离库，0真实模型/正式DB操作；临时PostgreSQL已停止。过程日志位于开发机 `/private/tmp/profile-partial-persistence-tests.log`、`profile-partial-persistence-typecheck.log` 及同前缀PostgreSQL日志，不纳入仓库。本记录仅报告该轮专项结果，最终候选综合验证由交付检查点另行补充。
+
+v8尚未提交、push、部署或执行正式画像生成，自动生成配置未调整。发布与真实业务验收仍待后续授权和版本化证据，不能将本地检查当作生产生效。
+
+回退边界：schemaVersion仍为1，但v8每次新结果写入均带failedClaims（即使为空）。此前a00acd2严格schema不接受该字段；产生v8真实数据后，旧代码回退需兼容读取或明确核对后的数据转换。运行包回退不会自动回退数据库。本次候选未作真实画像写入，亦未调用真实模型。
+
+
+## v8 最终候选综合验证
+
+14个相关单测文件197项通过，覆盖domain/extractor、分析/导出/发布/导入、刷新/worker、文件诊断、存储及HTTP兼容；另有本机隔离原生PostgreSQL8项通过并停止临时库。Server tsc --noEmit及git diff --check通过。独立review PASS+NOTES：全量部分重跑的汇总缓存时间、分块失败的验证状态、全失败导入的旧来源失效三个发现均已修复并复核；无本轮新增阻塞。历史完整缓存未入库的生成时间约束属于既有行为，非本轮新回归。
+
+全部使用合成响应和隔离库，未触发真实模型或正式画像重跑；API/DSH正常结果形状保持成功特点。证据仅开发机忽略目录 `.local/dev-evidence/ten-183/partial-claims/`。本节为提交前候选证据，后续发布必须校对最终合并树及实际运行版本。

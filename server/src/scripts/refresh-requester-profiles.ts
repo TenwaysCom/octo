@@ -10,10 +10,11 @@ import { PostgresRequesterProfileStore } from "../adapters/postgres/requester-pr
 import { preparePostgresConnection, readDatabaseSshConfig } from "../adapters/postgres/ssh-tunnel.js";
 import { DEFAULT_PLATFORM_SYNC_CONFIG_PATH, readPlatformSyncConfig } from "../config/platform-sync-config.js";
 import { requesterProfileDiagnostic } from "../domain/requester-profile-error.js";
-import { buildCurrentRequesterProfile, semanticSnapshotFingerprint } from "../application/services/requester-profile-refresh.js";
+import { buildCurrentRequesterProfile, requesterProfileThreadFingerprint, semanticSnapshotFingerprint } from "../application/services/requester-profile-refresh.js";
 import { createRequesterProfileRuntime, withRequesterProfileLock } from "../application/services/requester-profile-refresh.factory.js";
 import { requesterProfileTopSchema, REQUESTER_PROFILE_DEFAULT_MODE, requesterProfileAnalysisModeSchema } from "../domain/requester-profile.js";
 import { validateBundle, prepareRequesterProfileSubject } from "../application/services/requester-profile-analysis.js";
+import { requesterProfileTicketFingerprint, ticketKey, ticketRefSchema, ticketSchema } from "../domain/requester-profile-artifact.js";
 
 export function requesterProfileDatabaseUri(explicitEnvironment: Record<string, string> | undefined, defaultUri: string | undefined): string {
   const uri = explicitEnvironment === undefined ? defaultUri : explicitEnvironment.POSTGRES_URI || explicitEnvironment.DATABASE_URL;
@@ -57,7 +58,7 @@ export async function refreshRequesterProfilesCli(argv = process.argv.slice(2)) 
   const target = z.enum(["source", "snapshot"]).parse(values.target);
   const fileCount = [values["source-bundle"], values.snapshot, values.analysis].filter(Boolean).length;
   if (fileCount && fileCount !== 3 || fileCount && values.model) throw Object.assign(new Error("PROFILE_IMPORT_ARGUMENTS_INVALID"), { code: "PROFILE_IMPORT_ARGUMENTS_INVALID" });
-  let imported: ReturnType<typeof buildCurrentRequesterProfile>[] | undefined;
+  let imported: Array<{ value: ReturnType<typeof buildCurrentRequesterProfile>; fullSubject: ReturnType<typeof validateBundle>["subjects"][number]; snapshotTickets: z.infer<typeof ticketSchema>[] }> | undefined;
   if (values["source-bundle"] && values.snapshot && values.analysis) {
     const sourceRaw = await readFile(values["source-bundle"], "utf8"), bundle = validateBundle(JSON.parse(sourceRaw));
     const snapshot: unknown = JSON.parse(await readFile(values.snapshot, "utf8"));
@@ -66,7 +67,8 @@ export async function refreshRequesterProfilesCli(argv = process.argv.slice(2)) 
       .sort((a, b) => (b.analysisWindow?.totalTicketCount ?? b.input.tickets.length) - (a.analysisWindow?.totalTicketCount ?? a.input.tickets.length) || JSON.stringify(a.identity ?? a.input.subjectKey).localeCompare(JSON.stringify(b.identity ?? b.input.subjectKey)))
       .slice(0, top);
     if (!selected.length) throw Object.assign(new Error("PROFILE_SUBJECT_NOT_FOUND"), { code: "PROFILE_SUBJECT_NOT_FOUND" });
-    imported = selected.map(subject => buildCurrentRequesterProfile({ scope, sourceRaw, snapshot, analysis, subjectKey: subject.input.subjectKey, target, mode }));
+    const snapshotTickets = z.object({ tickets: z.array(ticketSchema) }).parse(snapshot).tickets;
+    imported = selected.map(fullSubject => ({ fullSubject, snapshotTickets, value: buildCurrentRequesterProfile({ scope, sourceRaw, snapshot, analysis, subjectKey: fullSubject.input.subjectKey, target, mode }) }));
     if (!values.apply) return { status: "validated", selected: imported.length, target, modelCalls: 0, written: 0 };
   }
   const environment = values["database-env-file"] ? parseEnvironment(await readFile(values["database-env-file"], "utf8")) : undefined;
@@ -82,18 +84,44 @@ export async function refreshRequesterProfilesCli(argv = process.argv.slice(2)) 
       const store = new PostgresRequesterProfileStore(db);
       const runtime = createRequesterProfileRuntime({ db, connectionString: connection.postgresUri, scope });
       const written = await withRequesterProfileLock(connection.postgresUri, scope.scopeKey, async () => {
-        let count = 0;
-        for (const value of imported ?? []) {
+        const counts = { written: 0, partial: 0, acceptedClaims: 0, rejectedClaims: 0 };
+        const claimErrors: Array<{ requesterId: string; claimId: string; stage: string; errorCode: string }> = [];
+        for (const importedProfile of imported ?? []) {
+          const { value } = importedProfile;
+          let fullSubject = importedProfile.fullSubject;
           if (target === "source") {
             const fresh = await runtime.readSnapshot(value.requesterId);
             const subject = fresh.bundle.subjects.find(item => item.identity?.userId === value.requesterId);
             if (!subject || semanticSnapshotFingerprint(prepareRequesterProfileSubject(subject, fresh.bundle.source, mode)) !== value.inputFingerprint) throw Object.assign(new Error("PROFILE_SOURCE_CHANGED"), { code: "PROFILE_SOURCE_CHANGED" });
+            fullSubject = subject;
           }
-          if (await store.saveSuccess(value)) count++;
+          const allRejected = value.result.claims.length === 0 && value.result.failedClaims.length > 0;
+          if (allRejected) {
+            const oldSources = await store.getSourceManifest(value.scopeKey, value.requesterId);
+            const indexes = new Map(z.array(z.object({ ref: ticketRefSchema, sourceFingerprint: z.string().optional() }).passthrough()).parse(fullSubject.ticketIndex ?? []).map(index => [ticketKey(index.ref), index]));
+            const snapshotTickets = new Map(importedProfile.snapshotTickets
+              .filter(ticket => ticket.baseId === value.sourceScope.baseId && ticket.tableId === value.sourceScope.tableId && ticket.requesterPeople?.some(person => person.userId === value.requesterId))
+              .map(ticket => [ticketKey(ticket), ticket]));
+            const changed = oldSources?.some(old => {
+              const key = ticketKey(old.ref), index = indexes.get(key), ticket = snapshotTickets.get(key);
+              const fingerprint = target === "source" ? index?.sourceFingerprint : ticket ? requesterProfileTicketFingerprint(ticket) : undefined;
+              return fingerprint !== old.fingerprint || old.threadVersion !== undefined && (!index || requesterProfileThreadFingerprint(index) !== old.threadVersion);
+            });
+            if (changed) await store.invalidate({ scopeKey: value.scopeKey, requesterId: value.requesterId, sourceScope: value.sourceScope, attemptedAt: value.attemptedAt, errorCode: "PROFILE_SOURCE_CHANGED" });
+          }
+          const saved = allRejected
+            ? await store.saveRejectedClaims({ scopeKey: value.scopeKey, requesterId: value.requesterId, sourceScope: value.sourceScope, attemptedAt: value.attemptedAt, failedClaims: value.result.failedClaims })
+            : await store.saveSuccess(value);
+          if (!saved) continue;
+          counts.written++;
+          counts.acceptedClaims += value.result.claims.length;
+          counts.rejectedClaims += value.result.failedClaims.length;
+          if (value.result.failedClaims.length) counts.partial++;
+          for (const claim of value.result.failedClaims) for (const diagnostic of claim.errors) claimErrors.push({ requesterId: value.requesterId, claimId: claim.id, stage: diagnostic.stage, errorCode: diagnostic.errorCode });
         }
-        return count;
+        return { ...counts, claimErrors };
       }, lockOptions);
-      return { status: written === undefined ? "locked" : "applied", target, selected: imported.length, written: written ?? 0, modelCalls: 0 };
+      return { status: written === undefined ? "locked" : "applied", target, selected: imported.length, ...(written ?? { written: 0, partial: 0, acceptedClaims: 0, rejectedClaims: 0, claimErrors: [] }), modelCalls: 0 };
     }
     const runtime = createRequesterProfileRuntime({ db, connectionString: connection.postgresUri, scope });
     const counts = await runtime.refresh({ requesterId: values["requester-id"], top, apply: values.apply, model: values.model, mode }, lockOptions);
