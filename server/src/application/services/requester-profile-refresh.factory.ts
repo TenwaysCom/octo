@@ -112,8 +112,8 @@ export function createRequesterProfileWorker(input: { db: Kysely<DatabaseSchema>
         log.info({ layer: "server", stage: "server.requester_profile.skipped", reason: "locked" }, "REQUESTER_PROFILE_REFRESH_SKIPPED");
         return;
       }
-      const { selected, succeeded, unchanged, failed, skipped, planned } = result;
-      log.info({ layer: "server", stage: "server.requester_profile.completed", selected, succeeded, unchanged, failed, skipped, planned }, "REQUESTER_PROFILE_REFRESH_COMPLETED");
+      const { selected, succeeded, partial, unchanged, failed, skipped, planned, acceptedClaims, rejectedClaims } = result;
+      log.info({ layer: "server", stage: "server.requester_profile.completed", selected, succeeded, partial, unchanged, failed, skipped, planned, acceptedClaims, rejectedClaims }, "REQUESTER_PROFILE_REFRESH_COMPLETED");
     },
     onError: error => log.error({ layer: "server", ...requesterProfileDiagnostic(error, "source_read") }, "REQUESTER_PROFILE_REFRESH_FAILED"),
   });

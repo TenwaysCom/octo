@@ -48,8 +48,34 @@ it("current responses bind every excerpt to the configured source", () => {
 it("keeps v1 claims without summaries readable and preserves supplied nonempty summaries", () => {
   const legacy = requesterProfileResultSchema.parse(result());
   expect(legacy.schemaVersion).toBe(1);
+  expect(legacy.failedClaims).toEqual([]);
   expect(legacy.claims[0]).not.toHaveProperty("summary");
   const value = { ...result(), claims: [{ ...result().claims[0], summary: "核对时提供具体差异" }] };
   expect(requesterProfileResultSchema.parse(value).claims).toEqual(value.claims);
   for (const summary of ["", "   "]) expect(requesterProfileResultSchema.safeParse({ ...value, claims: [{ ...value.claims[0], summary }] }).success).toBe(false);
+});
+
+it("stores quarantined JSON separately without using its references or weakening valid claims", () => {
+  const failed = { id: "C2", claim: { kind: "behavior", evidenceIds: ["not-an-evidence-id"], originalExtra: { intact: true } }, errors: [{ stage: "claim_validation", errorCode: "PROFILE_REFERENCE_INVALID", issues: [{ path: "claims.1.evidenceIds.0", code: "custom" }] }] };
+  const value = { ...result(), failedClaims: [failed] };
+  expect(requesterProfileResultSchema.parse(value).failedClaims).toEqual([failed]);
+  expect(requesterProfileResultSchema.parse(value).claims).toEqual(result().claims);
+  value.claims[0].evidenceIds.push("not-an-evidence-id");
+  expect(requesterProfileResultSchema.safeParse(value).success).toBe(false);
+  expect(requesterProfileResultSchema.safeParse({ ...result(), failedClaims: [{ ...failed, claim: () => "not JSON" }] }).success).toBe(false);
+});
+
+it("retains prior successful IDs and failures from multiple full-analysis chunks", () => {
+  const failed = { id: "C2", claim: null, errors: [{ stage: "output_schema", errorCode: "PROFILE_OUTPUT_SCHEMA_INVALID" }] };
+  expect(requesterProfileResultSchema.safeParse({ ...result(), failedClaims: [{ ...failed, id: "C1" }] }).success).toBe(true);
+  expect(requesterProfileResultSchema.safeParse({ ...result(), failedClaims: [failed, failed] }).success).toBe(false);
+  expect(requesterProfileResultSchema.safeParse({ ...result(), failedClaims: Array.from({ length: 19 }, (_, index) => ({ ...failed, id: `Q${index}` })) }).success).toBe(true);
+  expect(requesterProfileResultSchema.safeParse({ ...result(), failedClaims: Array.from({ length: 20 }, (_, index) => ({ ...failed, id: `Q${index}` })) }).success).toBe(true);
+  expect(requesterProfileResultSchema.safeParse({ ...result(), failedClaims: Array.from({ length: 21 }, (_, index) => ({ ...failed, id: `chunk-${index + 1}:C2` })) }).success).toBe(true);
+});
+
+it("keeps failed claims outside the existing strict current-profile API", () => {
+  const value = { ...result(), requesterId: "ou_example", sourceScope: { baseId: "base", tableId: "table" }, generatedAt: "2026-12-01T01:00:00Z", sourceObservedAt: "2026-12-01T00:00:00Z", model: "synthetic", methodVersion: "v1", coverage: { ticketCount: 2, evidenceCount: 2, requesterMessageCount: 2 }, lastUpdate: { status: "succeeded", attemptedAt: "2026-12-01T00:01:00Z", errorCode: null } };
+  expect(requesterProfileCurrentSchema.parse(value)).not.toHaveProperty("failedClaims");
+  expect(requesterProfileCurrentSchema.safeParse({ ...value, failedClaims: [] }).success).toBe(false);
 });

@@ -7,9 +7,10 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { z } from 'zod'
 import { requesterProfileArtifactSchema, requesterProfileClaimSchema, requesterProfileSourceSchema, ticketKey, ticketRefSchema, ticketSchema, requesterProfileTicketFingerprint, type RequesterProfileArtifact } from '../domain/requester-profile-artifact.js'
-import { analysisWindowSchema, fingerprint, independentEvents, prepareRequesterProfileSubject, validateBundle, validateTraits } from '../application/services/requester-profile-analysis.js'
+import { analysisWindowSchema, fingerprint, independentEvents, prepareRequesterProfileSubject, validateBundle } from '../application/services/requester-profile-analysis.js'
 
-import { REQUESTER_PROFILE_DEFAULT_MODE, requesterProfileAnalysisModeSchema, type RequesterProfileAnalysisMode } from '../domain/requester-profile.js'
+import { profileOutputSchema, validateProfile, type ProfileOutput } from '../domain/user-profile-extractor.js'
+import { requesterProfileFailedClaimSchema, REQUESTER_PROFILE_DEFAULT_MODE, requesterProfileAnalysisModeSchema, type RequesterProfileAnalysisMode } from '../domain/requester-profile.js'
 
 const text = z.string().min(1).refine(value => value.trim().length > 0, 'Expected nonblank text')
 const timestamp = z.iso.datetime({ offset: true })
@@ -23,10 +24,10 @@ const evidenceIndexSchema = evidenceSchema.extend({ ref: ticketRefSchema, eventK
 const subjectSchema = z.object({ displayName: text, identity: identitySchema, analysisWindow: analysisWindowSchema.optional(), input: inputSchema, ticketIndex: z.array(ticketIndexSchema).min(1), evidenceIndex: z.array(evidenceIndexSchema) }).strict()
 const sourceSchema = requesterProfileSourceSchema.passthrough()
 const bundleSchema = z.object({ schemaVersion: z.literal('requester-profile-source/v1'), source: sourceSchema, subjects: z.array(subjectSchema).min(1) }).strict()
-const traitsSchema = z.object({ claims: z.array(requesterProfileClaimSchema).max(20), limitations: z.array(z.string()) }).strict()
+const traitsSchema = profileOutputSchema
 const analysisSchema = z.object({
   analysisMode: requesterProfileAnalysisModeSchema.optional(), subjectKey: text, identity: identitySchema, status: z.literal('complete'), inputFingerprint: text,
-  generatedAt: timestamp, traits: traitsSchema, limitations: z.array(z.string()),
+  generatedAt: timestamp, traits: traitsSchema, intermediateFailedClaims: z.array(requesterProfileFailedClaimSchema).max(100_000).default([]), limitations: z.array(z.string()),
   coverage: z.object({ selectedTicketCount: z.number().int(), coveredTicketCount: z.number().int(), evidenceCount: z.number().int(), allInputIncluded: z.literal(true) }).passthrough(),
   ticketIndex: z.array(z.unknown()).optional(), evidenceIndex: z.array(z.unknown()).optional(),
   models: z.array(text).optional(), stages: z.array(z.object({ model: text.optional(), status: z.string().optional() }).passthrough()).optional(),
@@ -39,6 +40,14 @@ function fail(code: string): never { throw Object.assign(new Error(code), { code
 function same(left: unknown, right: unknown): boolean { return fingerprint(left) === fingerprint(right) }
 function unique(values: readonly string[], code: string): void { if (new Set(values).size !== values.length) fail(code) }
 function identityKey(subject: z.infer<typeof identitySchema>): string { return JSON.stringify([subject.baseId, subject.tableId, subject.userId]) }
+
+export function readRequesterProfileAnalysisTraits(analysis: unknown, subjectKey: string): ProfileOutput {
+  const wrapper = analysisWrapperSchema.safeParse(analysis)
+  const reports = wrapper.success ? wrapper.data.profiles : [analysisSchema.parse(analysis)]
+  const report = reports.find(item => item.subjectKey === subjectKey)
+  if (!report) fail('ANALYSIS_SUBJECT_MISSING')
+  return { ...report.traits, failedClaims: [...report.intermediateFailedClaims, ...report.traits.failedClaims] }
+}
 
 export function buildRequesterProfileArtifact({ sourceBundle, sourceRaw, snapshot, analysis, subjectKey, target = 'snapshot', mode: requestedMode = REQUESTER_PROFILE_DEFAULT_MODE, now = new Date() }: {
   sourceBundle: unknown; sourceRaw: string; snapshot: unknown; analysis: unknown; subjectKey?: string; target?: z.infer<typeof targetSchema>; now?: Date; mode?: RequesterProfileAnalysisMode;
@@ -110,7 +119,7 @@ export function buildRequesterProfileArtifact({ sourceBundle, sourceRaw, snapsho
       if (!index || ticketKey(index.ref) !== ticketKey(item.ref)) fail('EVIDENCE_REF_MISMATCH')
       if (item.createdAt && Date.parse(item.createdAt) > sourceTime) fail('EVIDENCE_TIME_INVALID')
     }
-    const traits = traitsSchema.parse(validateTraits(report.traits, input, independentEvents(subject)))
+    const traits = traitsSchema.parse(validateProfile(report.traits, input, independentEvents(subject)))
     const referenced = new Set(traits.claims.flatMap(claim => [...claim.evidenceIds, ...claim.counterEvidenceIds]))
     const evidence = subject.evidenceIndex.filter(item => referenced.has(item.id)).map(item => {
       if (item.kind === 'message' && !item.messageId) fail('EVIDENCE_MESSAGE_ID_REQUIRED')

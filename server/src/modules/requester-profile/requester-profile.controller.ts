@@ -46,7 +46,8 @@ export function createWebRequesterProfileController(deps: {
       const current = await (deps.store ?? new PostgresRequesterProfileStore()).getCurrent(scope.scopeKey, request.data.requesterId);
       if (!current) return failure(404, "PROFILE_NOT_FOUND", "尚无当前有效画像。");
       if (current.sourceScope.baseId !== scope.baseId || current.sourceScope.tableId !== scope.tableId) return failure(403, "PROFILE_SOURCE_UNAVAILABLE", "画像来源与当前获准范围不一致。");
-      const result = requesterProfileCurrentSchema.safeParse(current);
+      const { failedClaims: _failedClaims, ...publicCurrent } = current;
+      const result = requesterProfileCurrentSchema.safeParse(publicCurrent);
       if (!result.success || current.requesterId !== request.data.requesterId) return failure(500, "PROFILE_READ_FAILED", "当前画像资料不可用。");
       return { statusCode: 200, body: { ok: true as const, data: result.data } };
     } catch { return failure(500, "PROFILE_READ_FAILED", "当前画像资料不可用。"); }

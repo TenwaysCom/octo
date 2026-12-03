@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { z } from 'zod'
 import { requesterProfileArtifactSchema, requesterProfileTicketFingerprint, ticketSchema, type Ticket } from '../domain/requester-profile-artifact.js'
 import { fingerprint, prepareRequesterProfileSubject, validateBundle } from '../application/services/requester-profile-analysis.js'
-import { buildRequesterProfileArtifact, publishRequesterProfileArtifact, publishRequesterProfiles } from './publish-requester-profiles.js'
+import { buildRequesterProfileArtifact, publishRequesterProfileArtifact, publishRequesterProfiles, readRequesterProfileAnalysisTraits } from './publish-requester-profiles.js'
 
 function ticket(overrides: Partial<z.input<typeof ticketSchema>> = {}): Ticket {
   return ticketSchema.parse({ baseId: 'base-a', tableId: 'table-a', recordId: 'record-a', title: 'Invoice question', issueType: 'Question', ticketStatus: 'open', syncedAt: '2026-11-04T00:00:00Z', ...overrides })
@@ -59,6 +59,17 @@ it('single-person publication retains exact originals and all source fingerprint
   expect(profile.sources.length).toBe(2)
   expect(Object.keys(profile.sources[0]!).sort()).toEqual(['fingerprint', 'ref'])
   expect(profile.limitations).toEqual(['附件未读取', '讨论来自保存快照'])
+})
+
+it('keeps final and chunk quarantine in stored analysis while portable profiles contain accepted traits only', () => {
+  const value = fixture()
+  const rejected = { id: 'C2', claim: { summary: 17, statement: 'private-rejected-trait' }, errors: [{ stage: 'output_schema', errorCode: 'PROFILE_OUTPUT_SCHEMA_INVALID' }] }
+  const analysis = { ...value.analysis, traits: { ...value.analysis.traits, failedClaims: [rejected] }, intermediateFailedClaims: [{ ...rejected, id: 'chunk-1:C2' }] }
+  const artifact = build({ ...value, analysis })
+  expect(artifact.profiles[0].claims.map(claim => claim.id)).toEqual(['C1'])
+  expect('failedClaims' in artifact.profiles[0]).toBe(false)
+  expect(JSON.stringify(artifact)).not.toContain('private-rejected-trait')
+  expect(readRequesterProfileAnalysisTraits(analysis, 'User-1').failedClaims.map(claim => claim.id)).toEqual(['chunk-1:C2', 'C2'])
 })
 
 it('publication binds private source identity, references, actual snapshot and complete history', () => {

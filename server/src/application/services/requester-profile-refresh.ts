@@ -6,7 +6,7 @@ import { logger } from "../../logger.js";
 import { RequesterProfileError, requesterProfileDiagnostic, requesterProfileLogModel, type RequesterProfileStage } from "../../domain/requester-profile-error.js";
 import { REQUESTER_PROFILE_DEFAULT_TOP, REQUESTER_PROFILE_DEFAULT_MODE, REQUESTER_PROFILE_ANALYSIS_POLICY, requesterProfileAnalysisModeSchema, type RequesterProfileAnalysisMode, requesterProfileTopSchema, requesterProfileResultSchema, requesterProfileScopeSchema, type RequesterProfileScope } from "../../domain/requester-profile.js";
 import type { PostgresRequesterProfileStore, SaveRequesterProfile } from "../../adapters/postgres/requester-profile-store.js";
-import { buildRequesterProfileArtifact } from "../../scripts/publish-requester-profiles.js";
+import { buildRequesterProfileArtifact, readRequesterProfileAnalysisTraits } from "../../scripts/publish-requester-profiles.js";
 import { PROFILE_PROMPT } from "../../domain/user-profile-extractor.js";
 import { shouldRefreshRequesterProfile, requesterProfileMonth } from "./requester-profile-worker.js";
 import { ticketKey } from "../../domain/requester-profile-artifact.js";
@@ -17,7 +17,7 @@ const sourceIndexSchema = z.object({ ref, title: z.string(), number: z.string().
 const snapshotSchema = z.object({ tickets: z.array(z.object({ baseId: z.string(), tableId: z.string(), recordId: z.string(), title: z.string(), ticketNumber: z.string().optional(), createdAt: z.string().optional() }).passthrough()) }).passthrough();
 type Bundle = ReturnType<typeof validateBundle>;
 type Subject = Bundle["subjects"][number];
-type Store = Pick<PostgresRequesterProfileStore, "getCurrent" | "getLatestUpdate" | "getInputFingerprint" | "getSourceManifest" | "saveSuccess" | "saveFailure" | "invalidate" | "getLastScheduledPeriod" | "markSelectedPeriod" | "getSelectedRequesterIds">;
+type Store = Pick<PostgresRequesterProfileStore, "getCurrent" | "getLatestUpdate" | "getInputFingerprint" | "getSourceManifest" | "saveSuccess" | "saveRejectedClaims" | "saveFailure" | "invalidate" | "getLastScheduledPeriod" | "markSelectedPeriod" | "getSelectedRequesterIds">;
 
 /** Stable controlled provenance excludes rank aliases and anonymized display text. */
 export function semanticSnapshotFingerprint(subject: Subject, target: "source" | "snapshot" = "source"): string {
@@ -71,6 +71,7 @@ export function buildCurrentRequesterProfile(input: {
   const result = requesterProfileResultSchema.parse({
     schemaVersion: 1,
     claims: saved.claims,
+    failedClaims: readRequesterProfileAnalysisTraits(input.analysis, input.subjectKey).failedClaims,
     evidence: saved.evidence.map(item => {
       const ticket = tickets.get(ticketKey(item.ref));
       if (!ticket || item.kind === "shadow") throw new Error("PROFILE_ORIGINAL_SOURCE_REQUIRED");
@@ -128,8 +129,9 @@ export async function refreshRequesterProfiles(deps: RefreshRequesterProfileDeps
     });
     if (period && options.apply) await deps.store.markSelectedPeriod({ scopeKey: deps.scope.scopeKey, sourceScope: { baseId: deps.scope.baseId, tableId: deps.scope.tableId }, requesterIds: jobs.map(job => job.requesterId), period, attemptedAt: now().toISOString() });
   }
-  const counts = { selected: jobs.length, succeeded: 0, unchanged: 0, failed: 0, skipped: 0, planned: 0 };
+  const counts = { selected: jobs.length, succeeded: 0, partial: 0, unchanged: 0, failed: 0, skipped: 0, planned: 0, acceptedClaims: 0, rejectedClaims: 0 };
   const errors: Array<{ requesterId: string; stage: RequesterProfileStage; errorCode: string }> = [];
+  const claimErrors: Array<{ requesterId: string; claimId: string; stage: RequesterProfileStage; errorCode: string }> = [];
   for (const job of jobs) {
     if (!options.apply) { counts.planned++; continue; }
     if (period && await deps.store.getLastScheduledPeriod(deps.scope.scopeKey, job.requesterId) === period) { counts.skipped++; continue; }
@@ -188,11 +190,11 @@ export async function refreshRequesterProfiles(deps: RefreshRequesterProfileDeps
         })) await deps.store.invalidate({ ...common, errorCode: "PROFILE_SOURCE_CHANGED" });
         return !!one && semanticSnapshotFingerprint(prepareRequesterProfileSubject(one, fresh.bundle.source, mode)) === semanticSnapshotFingerprint(subject);
       };
-      if (previous && !changed && await deps.store.getInputFingerprint(deps.scope.scopeKey, identity.userId) === inputFingerprint) {
+      if (previous && previous.failedClaims.length === 0 && !changed && await deps.store.getInputFingerprint(deps.scope.scopeKey, identity.userId) === inputFingerprint) {
         failureStage = "source_recheck";
         if (!await isCurrent()) throw Object.assign(new Error("PROFILE_SOURCE_CHANGED"), { code: "PROFILE_SOURCE_CHANGED" });
         failureStage = "save";
-        const saved = await deps.store.saveSuccess({ ...common, result: { schemaVersion: previous.schemaVersion, claims: previous.claims, evidence: previous.evidence, limitations: previous.limitations }, coverage: previous.coverage,
+        const saved = await deps.store.saveSuccess({ ...common, result: { schemaVersion: previous.schemaVersion, claims: previous.claims, failedClaims: [], evidence: previous.evidence, limitations: previous.limitations }, coverage: previous.coverage,
           sourceManifest: oldSources ?? [], inputFingerprint, generatedAt: previous.generatedAt, sourceObservedAt: previous.sourceObservedAt, model: previous.model, methodVersion: previous.methodVersion, ...(period ? { scheduledPeriod: period } : {}) });
         if (saved) { await updateFailureArtifact({ kind: "clear" }); counts.unchanged++; } else counts.skipped++;
         continue;
@@ -200,9 +202,11 @@ export async function refreshRequesterProfiles(deps: RefreshRequesterProfileDeps
       if (!options.model || !deps.runtime) throw Object.assign(new Error("PROFILE_MODEL_REQUIRED"), { code: "PROFILE_MODEL_REQUIRED" });
       failureStage = "analysis";
       const runtime = deps.runtime;
+      const modelCalls = new Map<string, NonNullable<RequesterProfileFailure["modelCall"]>>();
       const client: JsonCompletionClient = { createJsonCompletion: async request => {
         const call: NonNullable<RequesterProfileFailure["modelCall"]> = { prompt: request.prompt };
         modelCall = call;
+        if (request.actionRunId) modelCalls.set(request.actionRunId, call);
         const response = await runtime.client.createJsonCompletion(request);
         call.response = { content: response.content, model: response.model };
         return response;
@@ -214,7 +218,26 @@ export async function refreshRequesterProfiles(deps: RefreshRequesterProfileDeps
       failureStage = "publish";
       const value = buildCurrentRequesterProfile({ scope: deps.scope, sourceRaw: JSON.stringify(bundle), snapshot: selected.snapshot, analysis: report, subjectKey: subject.input.subjectKey, attemptedAt, mode });
       failureStage = "save";
-      if (await deps.store.saveSuccess({ ...value, inputFingerprint, ...(period ? { scheduledPeriod: period } : {}) })) { await updateFailureArtifact({ kind: "clear" }); counts.succeeded++; } else counts.skipped++;
+      const failedClaims = value.result.failedClaims;
+      const saved = value.result.claims.length === 0 && failedClaims.length > 0
+        ? await deps.store.saveRejectedClaims({ ...common, failedClaims, ...(period ? { scheduledPeriod: period } : {}) })
+        : await deps.store.saveSuccess({ ...value, inputFingerprint, ...(period ? { scheduledPeriod: period } : {}) });
+      if (!saved) { counts.skipped++; continue; }
+      counts.acceptedClaims += value.result.claims.length;
+      counts.rejectedClaims += failedClaims.length;
+      if (failedClaims.length) {
+        counts.partial++;
+        for (const claim of failedClaims) for (const diagnostic of claim.errors) {
+          claimErrors.push({ requesterId: job.requesterId, claimId: claim.id, stage: diagnostic.stage, errorCode: diagnostic.errorCode });
+        }
+        const firstClaim = failedClaims[0];
+        const chunk = firstClaim?.id.match(/^chunk-(\d+):/);
+        const stageName = chunk ? `chunk-${chunk[1]}-traits` : mode === "full" ? "final-traits" : "single-traits";
+        const stage = report.stages.find(item => item.name === stageName);
+        modelCall = stage?.actionRunId ? modelCalls.get(stage.actionRunId) : modelCall;
+        const diagnostic = firstClaim?.errors[0];
+        if (diagnostic) await updateFailureArtifact({ kind: "save", diagnostic: { ...diagnostic, actionRunId } });
+      } else { await updateFailureArtifact({ kind: "clear" }); counts.succeeded++; }
     } catch (error) {
       const diagnostic = requesterProfileDiagnostic(error, failureStage);
       const logContext = { layer: "server", module: "requester-profiles", subjectAlias, actionRunId, configuredModel: requesterProfileLogModel(deps.runtime?.configuredModel) };
@@ -231,5 +254,5 @@ export async function refreshRequesterProfiles(deps: RefreshRequesterProfileDeps
       counts.failed++;
     }
   }
-  return { ...counts, errors };
+  return { ...counts, errors, claimErrors };
 }

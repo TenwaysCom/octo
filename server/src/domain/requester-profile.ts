@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { RequesterProfileError, profileClaimError } from "./requester-profile-error.js";
+import { RequesterProfileError, profileClaimError, requesterProfileDiagnosticSchema } from "./requester-profile-error.js";
 
 export const requesterProfileAnalysisModeSchema = z.enum(["incremental", "full"]);
 export type RequesterProfileAnalysisMode = z.infer<typeof requesterProfileAnalysisModeSchema>;
@@ -33,6 +33,18 @@ export const requesterProfileClaimSchema = z.strictObject({
   scope: text.optional(), basis: z.enum(["explicit", "repeated"]), status: z.enum(["supported", "conflicting"]),
   evidenceIds: z.array(text).min(1), counterEvidenceIds: z.array(text),
 });
+/** Quarantined model JSON is retained for diagnosis and is never validated evidence. */
+export const requesterProfileFailedClaimSchema = z.strictObject({
+  id: text, claim: z.json(), errors: z.array(requesterProfileDiagnosticSchema.omit({ actionRunId: true })).min(1),
+});
+export type RequesterProfileFailedClaim = z.infer<typeof requesterProfileFailedClaimSchema>;
+export function validateRequesterProfileClaimPartition(
+  claims: ReadonlyArray<{ id: string }>, failedClaims: ReadonlyArray<{ id: string }>,
+): void {
+  if (claims.length + failedClaims.length > 20) throw profileClaimError("PROFILE_OUTPUT_SCHEMA_INVALID", "claims");
+  const ids = [...claims, ...failedClaims].map(claim => claim.id);
+  if (new Set(ids).size !== ids.length) throw profileClaimError("PROFILE_DUPLICATE_CLAIM", "claims");
+}
 /** One evidence rule set for generated, offline and current canonical claims. */
 export function validateRequesterProfileClaims(
   claims: readonly z.infer<typeof requesterProfileClaimSchema>[],
@@ -84,9 +96,12 @@ export function validateRequesterProfileClaims(
 const key = (ref: z.infer<typeof requesterProfileRefSchema>) => JSON.stringify([ref.baseId, ref.tableId, ref.recordId]);
 export const requesterProfileResultSchema = z.strictObject({
   schemaVersion: z.literal(1), claims: z.array(requesterProfileClaimSchema).max(20),
+  failedClaims: z.array(requesterProfileFailedClaimSchema).max(100_000).default([]),
   evidence: z.array(requesterProfileEvidenceSchema).max(100_000), limitations: z.array(text).default([]),
 }).superRefine((result, context) => {
   try {
+    // Stored failures may belong to a later all-rejected attempt than the retained successful claims.
+    if (new Set(result.failedClaims.map(claim => claim.id)).size !== result.failedClaims.length) throw profileClaimError("PROFILE_DUPLICATE_CLAIM", "claims");
     validateRequesterProfileClaims(result.claims, result.evidence.map(item => ({ ...item, ticketKey: key(item.ref) })), { requireEvents: true, requireMessageId: true });
   } catch (error) {
     if (!(error instanceof RequesterProfileError)) throw error;

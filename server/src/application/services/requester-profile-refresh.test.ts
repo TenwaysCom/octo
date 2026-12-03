@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { logger } from "../../logger.js";
 import { join } from "node:path";
 import { buildRequesterProfileExport } from "../../scripts/export-requester-profiles.js";
-import type { SaveRequesterProfile } from "../../adapters/postgres/requester-profile-store.js";
+import type { SaveRequesterProfile, SaveRejectedRequesterProfile } from "../../adapters/postgres/requester-profile-store.js";
 import { requesterProfileCurrentSchema, type RequesterProfileLastUpdate } from "../../domain/requester-profile.js";
 import { extractProfile, profileFingerprint } from "../../domain/user-profile-extractor.js";
 import { buildCurrentRequesterProfile, refreshRequesterProfiles, requesterProfileLimitations, semanticSnapshotFingerprint } from "./requester-profile-refresh.js";
@@ -13,9 +13,9 @@ import { validateBundle, type AnalysisRuntime } from "./requester-profile-analys
 
 const scope = { scopeKey: "synthetic-app-tenant", baseId: "base", tableId: "table" };
 const now = () => new Date("2026-12-02T10:00:00Z");
-function snapshot(ids = ["ou_a", "ou_b"]) {
+function snapshot(ids = ["ou_a", "ou_b"], titleSuffix = "") {
   const rows = ids.map((id, index) => ({ base_id: scope.baseId, table_id: scope.tableId, record_id: "record-" + id,
-    title: "Synthetic ticket " + id, fields_json: { requester: [{ id, name: "Person " + id }], responsible: [{ id: "ou_b", name: "Person ou_b" }] },
+    title: "Synthetic ticket " + id + titleSuffix, fields_json: { requester: [{ id, name: "Person " + id }], responsible: [{ id: "ou_b", name: "Person ou_b" }] },
     synced_at: "2026-12-01T00:00:00Z", source_updated_at: "2026-11-30T00:00:00Z", created_time: "2026-11-20T00:00:00Z", stale: false,
     ticket_number: String(index + 1), ticket_status: "New", responsible: "Person ou_b", priority: "P2", issue_type: "Question", detail_description: "Synthetic request",
     messages_json: { schemaVersion: 1, messages: [{ messageId: "message-" + id, senderType: "user", senderId: id, createdAt: "2026-11-20T00:00:00Z", content: "以后核对异常时请给明细和对比结果。" }] },
@@ -27,13 +27,15 @@ function snapshot(ids = ["ou_a", "ou_b"]) {
   return { bundle: validateBundle(value.bundle), snapshot: value.snapshot };
 }
 function store() {
+  const rejected = new Map<string, SaveRejectedRequesterProfile>();
   const values = new Map<string, SaveRequesterProfile>(), updates = new Map<string, RequesterProfileLastUpdate>(), scheduled = new Map<string, string>(), selections = new Map<string, string[]>();
   return {
-    values, updates, scheduled, selections,
-    async getCurrent(_: string, id: string) { const value = values.get(id); return value && requesterProfileCurrentSchema.parse({ ...value.result, requesterId: id, sourceScope: value.sourceScope, coverage: value.coverage, generatedAt: value.generatedAt, sourceObservedAt: value.sourceObservedAt, model: value.model, methodVersion: value.methodVersion, lastUpdate: updates.get(id) }); },
+    values, rejected, updates, scheduled, selections,
+    async getCurrent(_: string, id: string) { const value = values.get(id); if (!value) return undefined; const { failedClaims, ...result } = value.result; return { ...requesterProfileCurrentSchema.parse({ ...result, requesterId: id, sourceScope: value.sourceScope, coverage: value.coverage, generatedAt: value.generatedAt, sourceObservedAt: value.sourceObservedAt, model: value.model, methodVersion: value.methodVersion, lastUpdate: updates.get(id) }), failedClaims }; },
     async getLatestUpdate(_: string, id: string) { return updates.get(id); }, async getLastScheduledPeriod(_: string, id: string) { return scheduled.get(id); },
     async getInputFingerprint(_: string, id: string) { return values.get(id)?.inputFingerprint; }, async getSourceManifest(_: string, id: string) { return values.get(id)?.sourceManifest; },
     async saveSuccess(value: SaveRequesterProfile) { values.set(value.requesterId, value); updates.set(value.requesterId, { status: "succeeded", attemptedAt: value.attemptedAt, errorCode: null }); if (value.scheduledPeriod) scheduled.set(value.requesterId, value.scheduledPeriod); return true; },
+    async saveRejectedClaims(value: SaveRejectedRequesterProfile) { rejected.set(value.requesterId, value); const previous = values.get(value.requesterId); if (previous) values.set(value.requesterId, { ...previous, result: { ...previous.result, failedClaims: value.failedClaims } }); updates.set(value.requesterId, { status: "failed", attemptedAt: value.attemptedAt, errorCode: "PROFILE_CLAIM_VALIDATION_FAILED" }); if (value.scheduledPeriod) scheduled.set(value.requesterId, value.scheduledPeriod); return true; },
     async saveFailure(value: { requesterId: string; attemptedAt: string; errorCode: string }) { updates.set(value.requesterId, { status: "failed", attemptedAt: value.attemptedAt, errorCode: value.errorCode }); return true; },
     async invalidate(value: { requesterId: string; attemptedAt: string; errorCode: string }) { values.delete(value.requesterId); updates.set(value.requesterId, { status: "failed", attemptedAt: value.attemptedAt, errorCode: value.errorCode }); return true; },
     async markSelectedPeriod(value: { period: string; requesterIds: string[] }) { selections.set(value.period, value.requesterIds); }, async getSelectedRequesterIds(_: string, period: string) { return selections.get(period) ?? []; },
@@ -137,7 +139,7 @@ it("returns the actual safe diagnostic for a single failed requester", async () 
   const f = await fixture();
   f.deps.runtime.client.createJsonCompletion = async () => { throw Object.assign(new Error("private-provider-response"), { code: "ZCODE_TIMEOUT" }); };
   const result = await refreshRequesterProfiles(f.deps, { requesterId: "ou_b", apply: true, model: true });
-  expect(result).toEqual({ selected: 1, succeeded: 0, unchanged: 0, failed: 1, skipped: 0, planned: 0,
+  expect(result).toEqual({ selected: 1, succeeded: 0, partial: 0, unchanged: 0, failed: 1, skipped: 0, planned: 0, acceptedClaims: 0, rejectedClaims: 0, claimErrors: [],
     errors: [{ requesterId: "ou_b", stage: "model_request", errorCode: "ZCODE_TIMEOUT" }] });
   expect(f.deps.store.updates.get("ou_b")).toMatchObject({ status: "failed", errorCode: "ZCODE_TIMEOUT" });
 });
@@ -154,7 +156,7 @@ it("returns diagnostics linked to each failed requester while continuing success
     return complete(request);
   };
   const result = await refreshRequesterProfiles(f.deps, { top: 3, apply: true, model: true });
-  expect(result).toEqual({ selected: 3, succeeded: 1, unchanged: 0, failed: 2, skipped: 0, planned: 0,
+  expect(result).toEqual({ selected: 3, succeeded: 1, partial: 0, unchanged: 0, failed: 2, skipped: 0, planned: 0, acceptedClaims: 1, rejectedClaims: 0, claimErrors: [],
     errors: [{ requesterId: "ou_a", stage: "model_request", errorCode: "ZCODE_TIMEOUT" }, { requesterId: "ou_c", stage: "json_parse", errorCode: "PROFILE_JSON_INVALID" }] });
   expect(f.deps.store.values.has("ou_b")).toBe(true);
   expect(f.deps.store.values.has("ou_a")).toBe(false);
@@ -247,7 +249,7 @@ it("captures the actual invalid cited ID alongside its claim-validation diagnost
   const call = vi.fn().mockResolvedValue({ model: "actual-model", content });
   f.deps.runtime.client.createJsonCompletion = call;
   const result = await refreshRequesterProfiles(f.deps, { requesterId: "ou_a", apply: true, model: true });
-  expect(result.errors).toEqual([{ requesterId: "ou_a", stage: "claim_validation", errorCode: "PROFILE_REFERENCE_INVALID" }]);
+  expect(result).toMatchObject({ partial: 1, failed: 0, acceptedClaims: 0, rejectedClaims: 1, errors: [], claimErrors: [{ requesterId: "ou_a", claimId: "C1", stage: "claim_validation", errorCode: "PROFILE_REFERENCE_INVALID" }] });
   expect(JSON.parse(await readFile(failurePath(f.failureDir), "utf8"))).toMatchObject({ diagnostic: { stage: "claim_validation", errorCode: "PROFILE_REFERENCE_INVALID", issues: [{ path: "claims.0.evidenceIds.0", code: "custom" }] }, modelCall: { prompt: call.mock.calls[0][0].prompt, response: { model: "actual-model", content } } });
 });
 
@@ -330,4 +332,103 @@ it("leaves newer artifacts untouched when the current-record store rejects stale
   vi.spyOn(f.deps.store, "saveSuccess").mockResolvedValueOnce(false);
   expect((await refreshRequesterProfiles(f.deps, { requesterId: "ou_a", apply: true, model: true })).skipped).toBe(1);
   expect(await readFile(path, "utf8")).toBe(reusedOriginal);
+});
+
+
+function syntheticClaim(overrides: Record<string, unknown> = {}) {
+  return { kind: "communication", summary: "核对时需要明细对比", statement: "明确表示核对异常时希望提供明细。", basis: "explicit", status: "supported", evidenceIds: ["T1.M1"], counterEvidenceIds: [], ...overrides };
+}
+
+it("saves a valid claim beside a malformed claim, retains its private failure call, and retries partial input manually", async () => {
+  const f = await fixture();
+  const complete = f.deps.runtime.client.createJsonCompletion;
+  const content = JSON.stringify({ claims: [syntheticClaim(), syntheticClaim({ summary: 17 })] });
+  const call = vi.fn(complete).mockResolvedValueOnce({ model: "synthetic-model", content });
+  f.deps.runtime.client.createJsonCompletion = call;
+  const partial = await refreshRequesterProfiles(f.deps, { requesterId: "ou_a", apply: true, model: true });
+  expect(partial).toMatchObject({ selected: 1, succeeded: 0, partial: 1, failed: 0, acceptedClaims: 1, rejectedClaims: 1, errors: [] });
+  expect(partial.claimErrors).toEqual([{ requesterId: "ou_a", claimId: "C2", stage: "output_schema", errorCode: "PROFILE_OUTPUT_SCHEMA_INVALID" }]);
+  expect(f.deps.store.values.get("ou_a")?.result).toMatchObject({ claims: [{ id: "C1" }], failedClaims: [{ id: "C2", claim: syntheticClaim({ summary: 17 }) }] });
+  expect(JSON.parse(await readFile(failurePath(f.failureDir), "utf8"))).toMatchObject({ modelCall: { response: { content } } });
+  const retried = await refreshRequesterProfiles(f.deps, { requesterId: "ou_a", apply: true, model: true });
+  expect(retried).toMatchObject({ succeeded: 1, partial: 0, unchanged: 0, acceptedClaims: 1, rejectedClaims: 0 });
+  expect(call).toHaveBeenCalledTimes(2);
+  await expect(readFile(failurePath(f.failureDir), "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+  expect((await refreshRequesterProfiles(f.deps, { requesterId: "ou_a", apply: true, model: true })).unchanged).toBe(1);
+  expect(call).toHaveBeenCalledTimes(2);
+  expect(JSON.stringify(partial)).not.toContain("statement");
+});
+
+it("quarantines an all-invalid response while retaining the previous successful generation", async () => {
+  const f = await fixture();
+  await refreshRequesterProfiles(f.deps, { requesterId: "ou_a", apply: true, model: true });
+  const previous = f.deps.store.values.get("ou_a");
+  f.deps.runtime.runtimeFingerprint = "new-runtime";
+  f.deps.runtime.client.createJsonCompletion = vi.fn().mockResolvedValue({ model: "synthetic-model", content: JSON.stringify({ claims: [syntheticClaim({ evidenceIds: ["T1.M999"] })] }) });
+  const result = await refreshRequesterProfiles(f.deps, { requesterId: "ou_a", apply: true, model: true });
+  expect(result).toMatchObject({ partial: 1, succeeded: 0, failed: 0, acceptedClaims: 0, rejectedClaims: 1, errors: [] });
+  expect(f.deps.store.values.get("ou_a")).toEqual({ ...previous, result: { ...previous?.result, failedClaims: expect.arrayContaining([expect.objectContaining({ id: "C1" })]) } });
+  expect(f.deps.store.updates.get("ou_a")).toMatchObject({ status: "failed", errorCode: "PROFILE_CLAIM_VALIDATION_FAILED" });
+  expect(f.deps.store.rejected.has("ou_a")).toBe(true);
+});
+
+it("keeps all-invalid first attempts hidden and never restores a source-invalidated prior profile", async () => {
+  const f = await fixture();
+  await refreshRequesterProfiles(f.deps, { requesterId: "ou_a", apply: true, model: true });
+  f.deps.readSnapshot = async (id?: string) => snapshot(id ? [id] : undefined, " updated source");
+  f.deps.runtime.client.createJsonCompletion = vi.fn().mockResolvedValue({ model: "synthetic-model", content: JSON.stringify({ claims: [syntheticClaim({ evidenceIds: ["T1.M999"] })] }) });
+  const result = await refreshRequesterProfiles(f.deps, { apply: true, model: true });
+  expect(result).toMatchObject({ partial: 2, failed: 0, acceptedClaims: 0, rejectedClaims: 2 });
+  expect(f.deps.store.values.size).toBe(0);
+  expect(f.deps.store.rejected.size).toBe(2);
+});
+
+it.each([false, true])("marks scheduled partial attempts complete for the month, all rejected=%s", async allRejected => {
+  const f = await fixture();
+  f.deps.runtime.client.createJsonCompletion = vi.fn().mockResolvedValue({ model: "synthetic-model", content: JSON.stringify({ claims: [...(allRejected ? [] : [syntheticClaim()]), syntheticClaim({ evidenceIds: ["T1.M999"] })] }) });
+  const options = { apply: true, model: true, scheduledPeriodStart: "2026-11-30T17:00:00Z" };
+  expect((await refreshRequesterProfiles(f.deps, options)).partial).toBe(2);
+  expect((await refreshRequesterProfiles(f.deps, options)).skipped).toBe(2);
+  expect(f.deps.runtime.client.createJsonCompletion).toHaveBeenCalledTimes(2);
+});
+
+it("does not replace newer private artifacts or count claims when an all-rejected write is stale", async () => {
+  const f = await fixture();
+  await f.deps.failureStore.save({ scopeKey: scope.scopeKey, requesterId: "ou_a", attemptedAt: "2026-12-03T00:00:00Z", diagnostic: { stage: "json_parse", errorCode: "PROFILE_JSON_INVALID" }, modelCall: { prompt: "newer private call" } });
+  const path = failurePath(f.failureDir), before = await readFile(path, "utf8");
+  f.deps.runtime.client.createJsonCompletion = vi.fn().mockResolvedValue({ model: "synthetic-model", content: JSON.stringify({ claims: [syntheticClaim({ evidenceIds: ["T1.M999"] })] }) });
+  vi.spyOn(f.deps.store, "saveRejectedClaims").mockResolvedValueOnce(false);
+  const result = await refreshRequesterProfiles(f.deps, { requesterId: "ou_a", apply: true, model: true });
+  expect(result).toMatchObject({ partial: 0, skipped: 1, failed: 0, acceptedClaims: 0, rejectedClaims: 0, claimErrors: [] });
+  expect(await readFile(path, "utf8")).toBe(before);
+});
+
+it("rechecks source freshness before storing quarantined claims", async () => {
+  const f = await fixture();
+  f.deps.runtime.client.createJsonCompletion = vi.fn().mockResolvedValue({ model: "synthetic-model", content: JSON.stringify({ claims: [syntheticClaim({ evidenceIds: ["T1.M999"] })] }) });
+  f.deps.readSnapshot = async (id?: string) => {
+    const value = snapshot(id ? [id] : undefined);
+    if (id) value.bundle.subjects[0].ticketIndex![0].sourceFingerprint = "changed-during-generation";
+    return value;
+  };
+  const rejected = vi.spyOn(f.deps.store, "saveRejectedClaims");
+  const result = await refreshRequesterProfiles(f.deps, { requesterId: "ou_a", apply: true, model: true });
+  expect(result.failed).toBe(1);
+  expect(result.partial).toBe(0);
+  expect(rejected).not.toHaveBeenCalled();
+  expect(f.deps.store.values.size).toBe(0);
+});
+
+
+it("retains the rejected chunk call privately when full-mode final generation succeeds", async () => {
+  const f = await fixture();
+  const complete = f.deps.runtime.client.createJsonCompletion;
+  const content = JSON.stringify({ claims: [syntheticClaim(), syntheticClaim({ evidenceIds: ["T1.M999"] })] });
+  const call = vi.fn(complete).mockResolvedValueOnce({ model: "synthetic-model", content });
+  f.deps.runtime.client.createJsonCompletion = call;
+  const result = await refreshRequesterProfiles(f.deps, { requesterId: "ou_a", apply: true, model: true, mode: "full" });
+  expect(result).toMatchObject({ partial: 1, failed: 0, acceptedClaims: 1, rejectedClaims: 1, claimErrors: [{ requesterId: "ou_a", claimId: "chunk-1:C2", stage: "claim_validation", errorCode: "PROFILE_REFERENCE_INVALID" }] });
+  expect(call).toHaveBeenCalledTimes(2);
+  expect(f.deps.store.values.get("ou_a")?.result.failedClaims[0]?.id).toBe("chunk-1:C2");
+  expect(JSON.parse(await readFile(failurePath(f.failureDir), "utf8"))).toMatchObject({ modelCall: { prompt: call.mock.calls[0][0].prompt, response: { content } } });
 });

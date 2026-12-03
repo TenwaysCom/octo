@@ -56,3 +56,12 @@ it("validates complete source membership before any write", async () => {
   await expect(store.saveSuccess({ ...first, sourceManifest: [] })).rejects.toThrow();
   expect(await db.selectFrom("requester_profiles").selectAll().execute()).toHaveLength(0);
 });
+
+
+it("stores mixed claims internally without changing the accepted public profile validation", async () => {
+  const { store } = await setup(), first = success();
+  const failedClaims = [{ id: "C2", claim: { statement: "private invalid model claim", evidenceIds: ["unknown"] }, errors: [{ stage: "claim_validation" as const, errorCode: "PROFILE_REFERENCE_INVALID" }] }];
+  await store.saveSuccess({ ...first, result: { ...first.result, failedClaims } });
+  expect(await store.getCurrent(first.scopeKey, first.requesterId)).toMatchObject({ claims: first.result.claims, failedClaims, model: first.model });
+  expect(await store.listCurrentRequesterIds(first.scopeKey)).toEqual([first.requesterId]);
+});

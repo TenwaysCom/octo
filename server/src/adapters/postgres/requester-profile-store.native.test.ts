@@ -93,4 +93,51 @@ describe.skipIf(!uri)("current profile native PostgreSQL", () => {
     expect(await store.getCurrent(input.scopeKey, input.requesterId)).toBeUndefined();
     expect(await store.getLatestUpdate(input.scopeKey, input.requesterId)).toMatchObject({ status: "failed", errorCode: "SOURCE_REVOKED" });
   });
+
+  function rejection(input: ReturnType<typeof success>, attemptedAt = "2026-12-02T00:00:00Z") {
+    return { scopeKey: input.scopeKey, requesterId: input.requesterId, sourceScope: input.sourceScope, attemptedAt,
+      failedClaims: [{ id: "C1", claim: { statement: "private rejected claim", evidenceIds: ["unknown"] }, errors: [{ stage: "claim_validation" as const, errorCode: "PROFILE_REFERENCE_INVALID" }] }] };
+  }
+
+  it("atomically quarantines a new all-rejected attempt while preserving accepted data and generation metadata", async () => {
+    const input = success();
+    const ref = { baseId: "synthetic-base", tableId: "synthetic-table", recordId: "synthetic-record" };
+    input.result.claims = [{ id: "C1", kind: "needs", statement: "需要核对明细。", basis: "explicit", status: "supported", evidenceIds: ["E1"], counterEvidenceIds: [] }];
+    input.result.evidence = [{ id: "E1", ref, ticketTitle: "Synthetic", kind: "ticket_field", fieldPath: "request", role: "unknown", excerpt: "需要明细", version: "1", eventKey: "event-1" }];
+    input.coverage.evidenceCount = 1;
+    await store.saveSuccess(input);
+    const before = await db.selectFrom("requester_profiles").selectAll().where("scope_key", "=", input.scopeKey).executeTakeFirstOrThrow();
+    const rejected = rejection(input);
+    expect(await store.saveRejectedClaims({ ...rejected, scheduledPeriod: "2026-12" })).toBe(true);
+    const after = await db.selectFrom("requester_profiles").selectAll().where("scope_key", "=", input.scopeKey).executeTakeFirstOrThrow();
+    expect(after).toEqual({ ...before, result_json: { ...input.result, failedClaims: rejected.failedClaims }, last_update_status: "failed", last_attempted_at: "2026-12-02T00:00:00.000Z", last_error_code: "PROFILE_CLAIM_VALIDATION_FAILED", updated_at: "2026-12-02T00:00:00.000Z", last_scheduled_period: "2026-12" });
+    expect(await store.getCurrent(input.scopeKey, input.requesterId)).toMatchObject({ claims: input.result.claims, failedClaims: rejected.failedClaims, model: input.model });
+    expect(await store.listCurrentRequesterIds(input.scopeKey)).toEqual([input.requesterId]);
+  });
+
+  it("stores diagnostics-only attempts privately and keeps invalidated old evidence hidden", async () => {
+    const initial = success();
+    expect(await store.saveRejectedClaims(rejection(initial))).toBe(true);
+    expect(await store.getCurrent(initial.scopeKey, initial.requesterId)).toBeUndefined();
+    expect(await store.listCurrentRequesterIds(initial.scopeKey)).toEqual([]);
+    const firstRow = await db.selectFrom("requester_profiles").selectAll().where("scope_key", "=", initial.scopeKey).executeTakeFirstOrThrow();
+    expect(firstRow.result_json).toMatchObject({ schemaVersion: 1, claims: [], evidence: [], limitations: [], failedClaims: rejection(initial).failedClaims });
+    expect(firstRow.generated_at).toBeNull();
+    const prior = success(); await store.saveSuccess(prior);
+    await store.invalidate({ scopeKey: prior.scopeKey, requesterId: prior.requesterId, sourceScope: prior.sourceScope, attemptedAt: "2026-12-02T00:00:00Z", errorCode: "PROFILE_SOURCE_CHANGED" });
+    await store.saveRejectedClaims(rejection(prior, "2026-12-03T00:00:00Z"));
+    expect(await store.getCurrent(prior.scopeKey, prior.requesterId)).toBeUndefined();
+    expect(await store.getSourceManifest(prior.scopeKey, prior.requesterId)).toBeUndefined();
+    expect(await store.getInputFingerprint(prior.scopeKey, prior.requesterId)).toBeUndefined();
+    expect(await store.listCurrentRequesterIds(prior.scopeKey)).toEqual([]);
+  });
+
+  it("rejects stale quarantine updates without changing diagnostics, latest metadata, or month markers", async () => {
+    const input = success();
+    await store.saveSuccess({ ...input, attemptedAt: "2026-12-03T00:00:00Z" });
+    const before = await db.selectFrom("requester_profiles").selectAll().where("scope_key", "=", input.scopeKey).executeTakeFirstOrThrow();
+    expect(await store.saveRejectedClaims({ ...rejection(input), scheduledPeriod: "2026-12" })).toBe(false);
+    expect(await db.selectFrom("requester_profiles").selectAll().where("scope_key", "=", input.scopeKey).executeTakeFirstOrThrow()).toEqual(before);
+  });
+
 });

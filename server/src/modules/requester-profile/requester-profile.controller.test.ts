@@ -65,3 +65,13 @@ it("never exposes corrupt stored output, raw errors or internal manifests", asyn
   expect(result).toMatchObject({ statusCode: 500, body: { error: { errorCode: "PROFILE_READ_FAILED" } } });
   expect(JSON.stringify(result)).not.toContain("private database");
 });
+
+
+it("keeps quarantined claims private while returning the unchanged public profile shape", async () => {
+  const value = setup();
+  value.store.getCurrent.mockResolvedValue({ ...fixture(), failedClaims: [{ id: "C2", claim: { statement: "private rejected model output" }, errors: [{ stage: "claim_validation", errorCode: "PROFILE_ROLE_UNVERIFIED" }] }] });
+  const result = await value.controller(value.request);
+  expect(result).toEqual({ statusCode: 200, body: { ok: true, data: fixture() } });
+  expect(JSON.stringify(result)).not.toContain("failedClaims");
+  expect(JSON.stringify(result)).not.toContain("private rejected");
+});

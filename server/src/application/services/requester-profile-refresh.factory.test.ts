@@ -96,8 +96,8 @@ it("keeps requester failure details out of worker summary logs", async () => {
   vi.setSystemTime(new Date("2026-12-02T00:00:00Z"));
   onTestFinished(() => { vi.useRealTimers(); });
   mocks.query.mockResolvedValueOnce({ rows: [{ locked: false }] });
-  const counts = { selected: 2, succeeded: 1, unchanged: 0, failed: 1, skipped: 0, planned: 0 };
-  mocks.refresh.mockResolvedValueOnce({ ...counts, errors: [{ requesterId: "ou_private_requester", stage: "model_request", errorCode: "ZCODE_TIMEOUT" }] });
+  const counts = { selected: 2, succeeded: 0, partial: 1, unchanged: 0, failed: 1, skipped: 0, planned: 0, acceptedClaims: 1, rejectedClaims: 1 };
+  mocks.refresh.mockResolvedValueOnce({ ...counts, errors: [{ requesterId: "ou_private_requester", stage: "model_request", errorCode: "ZCODE_TIMEOUT" }], claimErrors: [{ requesterId: "ou_private_requester", claimId: "C2", stage: "claim_validation", errorCode: "PROFILE_ROLE_UNVERIFIED" }] });
   const config = parsePlatformSyncConfig({ larkBase: [{ baseId: scope.baseId, tableId: scope.tableId }], scheduler: { enabled: true, tasks: { requesterProfiles: { ...scope, enabled: true } } } });
   await createRequesterProfileWorker({ db, connectionString: uri, config })!.tick();
   expect(mocks.info).toHaveBeenCalledExactlyOnceWith({ layer: "server", stage: "server.requester_profile.completed", ...counts }, "REQUESTER_PROFILE_REFRESH_COMPLETED");

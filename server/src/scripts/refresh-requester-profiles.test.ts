@@ -1,17 +1,18 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildRequesterProfileExport } from "./export-requester-profiles.js";
 import { fingerprint } from "../application/services/requester-profile-analysis.js";
+import { requesterProfileThreadFingerprint } from "../application/services/requester-profile-refresh.js";
 import { requesterProfileDatabaseUri, requesterProfileSshConfig, assertLocalSnapshotDatabase, refreshRequesterProfilesCli } from "./refresh-requester-profiles.js";
 
-const cliMocks = vi.hoisted(() => ({ refresh: vi.fn(), lock: vi.fn(), saveSuccess: vi.fn(), destroy: vi.fn(), close: vi.fn(), ensureSchema: vi.fn() }));
-vi.mock("../application/services/requester-profile-refresh.factory.js", () => ({ createRequesterProfileRuntime: () => ({ refresh: cliMocks.refresh }), withRequesterProfileLock: cliMocks.lock }));
+const cliMocks = vi.hoisted(() => ({ refresh: vi.fn(), readSnapshot: vi.fn(), lock: vi.fn(), getSourceManifest: vi.fn(), invalidate: vi.fn(), saveSuccess: vi.fn(), saveRejectedClaims: vi.fn(), destroy: vi.fn(), close: vi.fn(), ensureSchema: vi.fn() }));
+vi.mock("../application/services/requester-profile-refresh.factory.js", () => ({ createRequesterProfileRuntime: () => ({ refresh: cliMocks.refresh, readSnapshot: cliMocks.readSnapshot }), withRequesterProfileLock: cliMocks.lock }));
 vi.mock("../adapters/postgres/database.js", async importOriginal => ({ ...await importOriginal<typeof import("../adapters/postgres/database.js")>(), createPostgresDatabase: () => ({ destroy: cliMocks.destroy }), getDefaultPostgresUri: () => "postgresql://synthetic@localhost/validation", ensureRequesterProfileSchema: cliMocks.ensureSchema }));
 vi.mock("../adapters/postgres/ssh-tunnel.js", async importOriginal => ({ ...await importOriginal<typeof import("../adapters/postgres/ssh-tunnel.js")>(), preparePostgresConnection: async () => ({ postgresUri: "postgresql://synthetic@localhost/validation", close: cliMocks.close }) }));
-vi.mock("../adapters/postgres/requester-profile-store.js", () => ({ PostgresRequesterProfileStore: vi.fn(function () { return { saveSuccess: cliMocks.saveSuccess }; }) }));
+vi.mock("../adapters/postgres/requester-profile-store.js", () => ({ PostgresRequesterProfileStore: vi.fn(function () { return { getSourceManifest: cliMocks.getSourceManifest, invalidate: cliMocks.invalidate, saveSuccess: cliMocks.saveSuccess, saveRejectedClaims: cliMocks.saveRejectedClaims }; }) }));
 
-beforeEach(() => { vi.clearAllMocks(); cliMocks.refresh.mockReset(); cliMocks.lock.mockReset(); });
+beforeEach(() => { vi.clearAllMocks(); cliMocks.refresh.mockReset(); cliMocks.readSnapshot.mockReset(); cliMocks.lock.mockReset(); cliMocks.getSourceManifest.mockReset(); cliMocks.invalidate.mockReset(); cliMocks.saveRejectedClaims.mockReset(); });
 
 it("uses only the explicitly supplied database configuration and never falls back to a default", () => {
   const fallback = "postgresql://synthetic@default.invalid/production";
@@ -148,4 +149,97 @@ it("writes the manual wait notice to stderr without polluting stdout", async () 
   await refreshRequesterProfilesCli(["--config", args[3], "--requester-id", "ou_a"]);
   expect(stdout).not.toHaveBeenCalled();
   expect(stderr).toHaveBeenCalledExactlyOnceWith(JSON.stringify({ status: "waiting", stage: "server.requester_profile.lock_wait" }) + "\n");
+});
+
+
+it("reports quarantined claim failures as applied partial output without fatal errors", async () => {
+  const args = await checkedImportFixture();
+  const counts = { selected: 2, succeeded: 0, partial: 2, unchanged: 0, failed: 0, skipped: 0, planned: 0, acceptedClaims: 1, rejectedClaims: 2, errors: [], claimErrors: [{ requesterId: "ou_a", claimId: "C2", stage: "claim_validation", errorCode: "PROFILE_REFERENCE_INVALID" }] };
+  cliMocks.refresh.mockResolvedValueOnce(counts);
+  await expect(refreshRequesterProfilesCli(["--config", args[3], "--top", "3", "--model", "--apply"])).resolves.toEqual({ status: "applied", ...counts });
+});
+
+
+it("checked imports quarantine all-invalid attempts instead of replacing accepted profiles", async () => {
+  const args = await checkedImportFixture();
+  const bundle = JSON.parse(await readFile(args[5], "utf8"));
+  const analysis = JSON.parse(await readFile(args[9], "utf8"));
+  const report = analysis.profiles.find((item: { identity: { userId: string } }) => item.identity.userId === "ou_b");
+  report.traits.failedClaims = [{ id: "C1", claim: { statement: "private rejected claim" }, errors: [{ stage: "claim_validation", errorCode: "PROFILE_REFERENCE_INVALID" }] }];
+  await writeFile(args[9], JSON.stringify(analysis));
+  cliMocks.readSnapshot.mockResolvedValue({ bundle });
+  cliMocks.saveRejectedClaims.mockResolvedValueOnce(true);
+  cliMocks.lock.mockImplementationOnce(async (_uri, _scope, run) => run());
+  const result = await refreshRequesterProfilesCli([...args, "--top", "1", "--apply"]);
+  expect(result).toMatchObject({ status: "applied", written: 1, partial: 1, acceptedClaims: 0, rejectedClaims: 1, modelCalls: 0, claimErrors: [{ requesterId: "ou_b", claimId: "C1", stage: "claim_validation", errorCode: "PROFILE_REFERENCE_INVALID" }] });
+  expect(cliMocks.saveRejectedClaims).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ requesterId: "ou_b", failedClaims: report.traits.failedClaims }));
+  expect(cliMocks.saveSuccess).not.toHaveBeenCalled();
+  expect(JSON.stringify(result)).not.toContain("private rejected");
+});
+
+it("revokes accepted claims from a removed source before importing rejected claims from the new source", async () => {
+  const args = await checkedImportFixture();
+  const bundle = JSON.parse(await readFile(args[5], "utf8"));
+  const analysis = JSON.parse(await readFile(args[9], "utf8"));
+  const report = analysis.profiles.find((item: { identity: { userId: string } }) => item.identity.userId === "ou_b");
+  report.traits.failedClaims = [{ id: "C1", claim: null, errors: [{ stage: "output_schema", errorCode: "PROFILE_OUTPUT_SCHEMA_INVALID" }] }];
+  await writeFile(args[9], JSON.stringify(analysis));
+  const oldSource = { ref: { baseId: "base", tableId: "table", recordId: "removed-old-A" }, fingerprint: "old-source-fingerprint" };
+  let current: { claims: Array<{ id: string; statement: string }>; failedClaims: unknown[] } = { claims: [{ id: "C1", statement: "accepted observation from old A" }], failedClaims: [] };
+  cliMocks.getSourceManifest.mockResolvedValueOnce([oldSource]);
+  cliMocks.invalidate.mockImplementationOnce(async () => { current = { claims: [], failedClaims: [] }; return true; });
+  cliMocks.readSnapshot.mockResolvedValueOnce({ bundle });
+  cliMocks.saveRejectedClaims.mockImplementationOnce(async value => { current.failedClaims = value.failedClaims; return true; });
+  cliMocks.lock.mockImplementationOnce(async (_uri, _scope, run) => run());
+  await expect(refreshRequesterProfilesCli([...args, "--top", "1", "--apply"])).resolves.toMatchObject({ written: 1, partial: 1, acceptedClaims: 0, rejectedClaims: 1 });
+  expect(current).toEqual({ claims: [], failedClaims: report.traits.failedClaims });
+  expect(cliMocks.invalidate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ requesterId: "ou_b", errorCode: "PROFILE_SOURCE_CHANGED" }));
+  expect(cliMocks.invalidate.mock.calls[0][0].attemptedAt).toBe(cliMocks.saveRejectedClaims.mock.calls[0][0].attemptedAt);
+  expect(cliMocks.invalidate.mock.invocationCallOrder[0]).toBeLessThan(cliMocks.saveRejectedClaims.mock.invocationCallOrder[0]);
+  expect(cliMocks.saveSuccess).not.toHaveBeenCalled();
+});
+
+async function rejectedImportFixture() {
+  const args = await checkedImportFixture();
+  const bundle = JSON.parse(await readFile(args[5], "utf8"));
+  const analysis = JSON.parse(await readFile(args[9], "utf8"));
+  const report = analysis.profiles.find((item: { identity: { userId: string } }) => item.identity.userId === "ou_b");
+  report.traits.failedClaims = [{ id: "C1", claim: null, errors: [{ stage: "output_schema", errorCode: "PROFILE_OUTPUT_SCHEMA_INVALID" }] }];
+  await writeFile(args[9], JSON.stringify(analysis));
+  cliMocks.readSnapshot.mockResolvedValueOnce({ bundle });
+  cliMocks.lock.mockImplementationOnce(async (_uri, _scope, run) => run());
+  cliMocks.saveRejectedClaims.mockResolvedValueOnce(true);
+  const subject = bundle.subjects.find((item: { identity: { userId: string } }) => item.identity.userId === "ou_b");
+  return { args, bundle, index: subject.ticketIndex[0] };
+}
+
+it.each(["source fingerprint", "thread stamp"])("invalidates an unchanged ticket identity with a changed prior %s before quarantine", async changed => {
+  const { args, index } = await rejectedImportFixture();
+  cliMocks.getSourceManifest.mockResolvedValueOnce([{ ref: index.ref, fingerprint: changed === "source fingerprint" ? "old-source-version" : index.sourceFingerprint, threadVersion: changed === "thread stamp" ? "old-thread-version" : requesterProfileThreadFingerprint(index) }]);
+  await expect(refreshRequesterProfilesCli([...args, "--top", "1", "--apply"])).resolves.toMatchObject({ written: 1, rejectedClaims: 1 });
+  expect(cliMocks.invalidate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ requesterId: "ou_b", errorCode: "PROFILE_SOURCE_CHANGED" }));
+  expect(cliMocks.invalidate.mock.invocationCallOrder[0]).toBeLessThan(cliMocks.saveRejectedClaims.mock.invocationCallOrder[0]);
+});
+
+it.each(["unchanged", "reassigned"])("checks %s snapshot sources against requester membership and snapshot fingerprints", async scenario => {
+  const { args, bundle, index } = await rejectedImportFixture();
+  const priorIndex = scenario === "unchanged" ? index : bundle.subjects.find((item: { identity: { userId: string } }) => item.identity.userId === "ou_a").ticketIndex[0];
+  cliMocks.getSourceManifest.mockResolvedValueOnce([{ ref: priorIndex.ref, fingerprint: priorIndex.snapshotFingerprint, threadVersion: requesterProfileThreadFingerprint(priorIndex) }]);
+  const environmentFile = args[3] + ".env";
+  await writeFile(environmentFile, "POSTGRES_URI=postgresql://synthetic@localhost/validation\nDATABASE_SSH_ENABLED=false\n");
+  await expect(refreshRequesterProfilesCli([...args, "--top", "1", "--target", "snapshot", "--database-env-file", environmentFile, "--apply"])).resolves.toMatchObject({ written: 1, rejectedClaims: 1 });
+  expect(cliMocks.readSnapshot).not.toHaveBeenCalled();
+  if (scenario === "unchanged") expect(cliMocks.invalidate).not.toHaveBeenCalled();
+  else expect(cliMocks.invalidate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ requesterId: "ou_b", errorCode: "PROFILE_SOURCE_CHANGED" }));
+});
+
+it("leaves newer stored state untouched when stale invalidation and quarantine writes are refused", async () => {
+  const { args } = await rejectedImportFixture();
+  cliMocks.getSourceManifest.mockResolvedValueOnce([{ ref: { baseId: "base", tableId: "table", recordId: "removed-old-A" }, fingerprint: "old-source" }]);
+  cliMocks.invalidate.mockResolvedValueOnce(false);
+  cliMocks.saveRejectedClaims.mockReset().mockResolvedValueOnce(false);
+  await expect(refreshRequesterProfilesCli([...args, "--top", "1", "--apply"])).resolves.toMatchObject({ written: 0, partial: 0, acceptedClaims: 0, rejectedClaims: 0 });
+  expect(cliMocks.invalidate).toHaveBeenCalledOnce();
+  expect(cliMocks.saveRejectedClaims).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ requesterId: "ou_b", attemptedAt: cliMocks.invalidate.mock.calls[0][0].attemptedAt }));
+  expect(cliMocks.saveSuccess).not.toHaveBeenCalled();
 });
