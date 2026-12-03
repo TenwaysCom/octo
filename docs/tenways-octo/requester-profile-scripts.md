@@ -114,7 +114,7 @@ node dist/scripts/refresh-requester-profiles.js \
 
 ## 导入已验证的离线结果
 
-既有 `profile:export`、`profile:analyze`、`profile:publish` 仍用于离线材料准备与显式预览文件校验。各入口默认使用 `incremental`；旧全量分析材料须显式使用 `--mode full`，不能作为近期样本结果导入。新正式存储入口为 `profile:refresh`。导出须显式提供数据库文件、获准 scopes 及单人/TopN（1–49），使用固定只读事务；分析默认仅计划，`--model` 才发送资料。
+既有 `profile:export`、`profile:analyze`、`profile:publish` 仍用于离线材料准备与显式预览文件校验。各入口默认使用 `incremental`；合法的全量分析材料须显式使用 `--mode full`，不能作为近期样本结果导入；含旧 `personality` 的材料不再接受。新正式存储入口为 `profile:refresh`。导出须显式提供数据库文件、获准 scopes 及单人/TopN（1–49），使用固定只读事务；分析默认仅计划，`--model` 才发送资料。
 
 导入到当前表时，提供同次导出的来源包、Ticket 快照和分析结果。先逐条复核结论与依据，再执行：
 
@@ -130,6 +130,18 @@ node dist/scripts/refresh-requester-profiles.js \
 默认只校验文件，0 次模型调用、0 次写入；通过后再添加 `--apply`。默认 `--target source` 必须有原始来源指纹，并在目标数据库重新验证当前工单、讨论和人员归属；旧文件或来源已变化时不能直接覆盖当前结果。
 
 `--target snapshot` 仅供脱敏本地验收，必须显式指定本机隔离库环境文件，不允许远端或 SSH 目标。脱敏快照指纹不能用于正式原始工单。本次旧单人材料没有原始来源指纹，验收只使用此本地模式。
+
+## 模型输出与失败定位
+
+以下为v6工作区源码行为，尚未部署。当前正式版本仍为v5/e8d75d9。
+
+模型只负责生成claim业务内容。程序统一赋予C1、C2等ID；scope可省，limitations由程序根据实际输入和资料缺口生成。新提取、离线发布、当前结果与DSH预览均只接受behavior、communication、needs，旧personality不做别名转换。
+
+模型请求、JSON解析、输出结构、claim依据、来源复查和保存等错误保留具体错误码，最近错误仍写当前行last_error_code。例如JSON解析失败为 `PROFILE_JSON_INVALID`，字段结构错误为 `PROFILE_OUTPUT_SCHEMA_INVALID`，无效引用为 `PROFILE_REFERENCE_INVALID`。受控日志记录阶段、actionRunId和有上限的字段路径，不记录完整模型回答、工单原文或任意原始异常文本。日志独立于会清理的临时缓存，因此下次失败可以定位类别。
+
+任意一条claim不合规时，该提问人的整份新结果不发布，保留来源仍有效的旧结果。没有逐条过滤、部分发布、自动修复或自动重试。
+
+手工仍使用原来的单人或TopN命令，不增加失败者模式或专用选择参数。提示词或字段协议更新会改变方法指纹，升级后的首次运行可能重新生成此前成功者；后续输入和方法不变时继续复用。错误分类本身不需要增加模型调用。
 
 ## 手工 TopN 与月度 Top20
 

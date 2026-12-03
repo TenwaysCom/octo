@@ -4,8 +4,9 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { config as loadEnvironment } from "dotenv";
 import { createTicketSummaryJsonCompletionClient, readTicketSummaryProvider } from "../adapters/ai/ticket-summary-client.js";
+import { requesterProfileDiagnostic } from "../domain/requester-profile-error.js";
 import { extractProfile, profileFingerprint } from "../domain/user-profile-extractor.js";
-import { fingerprint, runRequesterProfileAnalysis, safeAnalysisCode, type AnalysisRuntime } from "../application/services/requester-profile-analysis.js";
+import { fingerprint, runRequesterProfileAnalysis, type AnalysisRuntime } from "../application/services/requester-profile-analysis.js";
 
 async function configuredAnalysisRuntime(): Promise<AnalysisRuntime> {
   const server = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -33,7 +34,7 @@ if (process.argv.includes("--help")) {
     process.stdout.write(JSON.stringify(result) + "\n");
     if (result.status === "incomplete") process.exitCode = 1;
   }).catch(error => {
-    process.stderr.write(JSON.stringify({ status: "failed", errorCode: safeAnalysisCode(error) }) + "\n");
+    process.stderr.write(JSON.stringify({ status: "failed", ...requesterProfileDiagnostic(error, "analysis") }) + "\n");
     process.exitCode = 1;
   });
 }

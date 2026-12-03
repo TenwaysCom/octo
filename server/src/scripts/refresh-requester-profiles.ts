@@ -9,10 +9,11 @@ import { createPostgresDatabase, getDefaultPostgresUri, ensureRequesterProfileSc
 import { PostgresRequesterProfileStore } from "../adapters/postgres/requester-profile-store.js";
 import { preparePostgresConnection, readDatabaseSshConfig } from "../adapters/postgres/ssh-tunnel.js";
 import { DEFAULT_PLATFORM_SYNC_CONFIG_PATH, readPlatformSyncConfig } from "../config/platform-sync-config.js";
+import { requesterProfileDiagnostic } from "../domain/requester-profile-error.js";
 import { buildCurrentRequesterProfile, semanticSnapshotFingerprint } from "../application/services/requester-profile-refresh.js";
 import { createRequesterProfileRuntime, withRequesterProfileLock } from "../application/services/requester-profile-refresh.factory.js";
 import { requesterProfileTopSchema, REQUESTER_PROFILE_DEFAULT_MODE, requesterProfileAnalysisModeSchema } from "../domain/requester-profile.js";
-import { safeAnalysisCode, validateBundle, prepareRequesterProfileSubject } from "../application/services/requester-profile-analysis.js";
+import { validateBundle, prepareRequesterProfileSubject } from "../application/services/requester-profile-analysis.js";
 
 export function requesterProfileDatabaseUri(explicitEnvironment: Record<string, string> | undefined, defaultUri: string | undefined): string {
   const uri = explicitEnvironment === undefined ? defaultUri : explicitEnvironment.POSTGRES_URI || explicitEnvironment.DATABASE_URL;
@@ -101,5 +102,5 @@ export async function refreshRequesterProfilesCli(argv = process.argv.slice(2)) 
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   refreshRequesterProfilesCli().then(result => { process.stdout.write(JSON.stringify(result) + "\n"); if (result.status === "incomplete") process.exitCode = 1; })
-    .catch(error => { process.stderr.write(JSON.stringify({ status: "failed", errorCode: safeAnalysisCode(error) }) + "\n"); process.exitCode = 1; });
+    .catch(error => { process.stderr.write(JSON.stringify({ status: "failed", ...requesterProfileDiagnostic(error, "source_read") }) + "\n"); process.exitCode = 1; });
 }

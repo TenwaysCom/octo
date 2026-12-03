@@ -1,5 +1,6 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { logger } from "../../logger.js";
 import { join } from "node:path";
 import { buildRequesterProfileExport } from "../../scripts/export-requester-profiles.js";
 import type { SaveRequesterProfile } from "../../adapters/postgres/requester-profile-store.js";
@@ -116,13 +117,13 @@ it("isolates a provider failure and preserves the prior valid record", async () 
   const complete = f.deps.runtime.client.createJsonCompletion;
   let attempts = 0;
   f.deps.runtime.client.createJsonCompletion = request => {
-    if (attempts++ === 0) throw Object.assign(new Error("sensitive provider text"), { code: "PROVIDER_TIMEOUT" });
+    if (attempts++ === 0) throw Object.assign(new Error("sensitive provider text"), { code: "ZCODE_TIMEOUT" });
     return complete(request);
   };
   const result = await refreshRequesterProfiles(f.deps, { apply: true, model: true });
   expect(result.failed).toBe(1); expect(result.succeeded).toBe(1);
   expect(f.deps.store.values.get("ou_a")).toEqual(previous);
-  expect(f.deps.store.updates.get("ou_a")?.status).toBe("failed");
+  expect(f.deps.store.updates.get("ou_a")).toMatchObject({ status: "failed", errorCode: "ZCODE_TIMEOUT" });
   expect(JSON.stringify([...f.deps.store.updates])).not.toContain("sensitive provider text");
 });
 
@@ -146,4 +147,38 @@ it("rejects invalid manual counts and requester/top combinations before reading 
   for (const top of [0, -1, 1.5, 50, Number.NaN]) await expect(refreshRequesterProfiles({ ...f.deps, readSnapshot }, { top })).rejects.toThrow();
   await expect(refreshRequesterProfiles({ ...f.deps, readSnapshot }, { requesterId: "ou_a", top: 3 })).rejects.toMatchObject({ code: "PROFILE_SELECTION_REQUIRED" });
   expect(readSnapshot).not.toHaveBeenCalled(); expect(getSelectedRequesterIds).not.toHaveBeenCalled();
+});
+
+it("stores a specific safe code when saving a successful result fails", async () => {
+  const f = await fixture();
+  vi.spyOn(f.deps.store, "saveSuccess").mockRejectedValueOnce(new Error("private-database-connection"));
+  const result = await refreshRequesterProfiles(f.deps, { apply: true, model: true });
+  expect(result).toMatchObject({ failed: 1, succeeded: 1 });
+  expect(f.deps.store.updates.get("ou_a")).toMatchObject({ status: "failed", errorCode: "PROFILE_SAVE_FAILED" });
+  expect(JSON.stringify([...f.deps.store.updates])).not.toContain("private-database-connection");
+});
+it("logs failure-save errors safely even though no diagnostic can be written to the database", async () => {
+  const f = await fixture();
+  const errorLog = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+  onTestFinished(() => errorLog.mockRestore());
+  f.deps.runtime.client.createJsonCompletion = async () => { throw Object.assign(new Error("private-model-reply"), { code: "ZCODE_TIMEOUT" }); };
+  vi.spyOn(f.deps.store, "saveFailure").mockRejectedValueOnce(new Error("private-database-credentials"));
+  await expect(refreshRequesterProfiles(f.deps, { apply: true, model: true })).rejects.toMatchObject({ diagnostic: { stage: "save_failure", errorCode: "PROFILE_FAILURE_SAVE_FAILED" } });
+  expect(errorLog).toHaveBeenCalledWith(expect.objectContaining({ stage: "save_failure", errorCode: "PROFILE_FAILURE_SAVE_FAILED", originalErrorCode: "ZCODE_TIMEOUT", actionRunId: expect.any(String), subjectAlias: expect.any(String) }), "REQUESTER_PROFILE_FAILURE_SAVE_FAILED");
+  expect(JSON.stringify(errorLog.mock.calls)).not.toContain("private-");
+  expect(JSON.stringify(errorLog.mock.calls)).not.toContain("ou_a");
+});
+it("classifies fresh-source read failures without dropping a valid old result", async () => {
+  const f = await fixture();
+  await refreshRequesterProfiles(f.deps, { apply: true, model: true });
+  const previous = f.deps.store.values.get("ou_a");
+  f.deps.readSnapshot = async (id?: string) => {
+    if (id) throw new Error("private-source-connection");
+    return snapshot();
+  };
+  const result = await refreshRequesterProfiles(f.deps, { apply: true, model: true });
+  expect(result.failed).toBe(2);
+  expect(f.deps.store.updates.get("ou_a")?.errorCode).toBe("PROFILE_SOURCE_RECHECK_FAILED");
+  expect(f.deps.store.values.get("ou_a")).toEqual(previous);
+  expect(f.calls()).toBe(2);
 });
