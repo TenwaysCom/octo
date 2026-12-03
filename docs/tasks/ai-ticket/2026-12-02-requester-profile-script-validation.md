@@ -184,3 +184,13 @@ Server 42项定向测试通过（refresh service 11、CLI 10、export 13、worke
 发布前正式版本仍e8d75d9，API/Worker在线，无活动手工画像进程；画像来源已由用户手工配置，mode=incremental，enabled=false。发布保留当前配置，不启用自动生成，不重跑失败者。Guide继续固定5f82c9658aaacc8a615c3f5f56cb46b2263072a2，沿用现有统一发布事务及回退，使用独立r6事务目录。
 
 本轮源码会提交为新的补丁PR，不复用已合并PR197。发布SHA及激活结果待记录。
+
+### v6 正式发布结果
+
+2026-12-03 14:05 Asia/Shanghai，[PR #198](https://github.com/TenwaysCom/octo/pull/198)已合并并部署。候选5b768a47f27dd8d85f4937da6ef9daae3b9dbe31，实际功能提交ddc8d3eab9b357b20faa3a868a759a330c13636d。本机及正式隔离构建均通过，未运行测试或真实模型。
+
+实际源码SHA及运行包manifest的octo_sha均为ddc8d3e，运行包ddc8d3e-5f82c96处于active。509个dist文件，代码指纹d1d6dea8b7a49e4d9bf2bb4f56f5f2b16bc8c0079720b0b9a6df62a6722cc952。API PID3241392、Worker PID3241386均online，健康接口status=ok，新diagnostic模块已安装。Guide仍固定5f82c9658aaacc8a615c3f5f56cb46b2263072a2。
+
+画像来源配置已存在，mode=incremental、enabled=false；本次保留原配置和环境文件，没有开启自动生成或重跑历史9个失败者。旧e8d75d9运行包及旧dist保留，独立事务与回退记录为/tmp/octo-ten183-r6-release/。安全证据在开发机忽略目录.local/dev-evidence/ten-183/release-r6/。
+
+本次发布范围为Octo Server。DSH本地预览删除旧别名的独立工作区改动没有随本次Server发布；生产当前结果字段原已为behavior。业务生成未验收，旧失败明细不能通过新版本倒推恢复，需要未来手工执行观察细分诊断。

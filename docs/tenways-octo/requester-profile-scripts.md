@@ -133,7 +133,7 @@ node dist/scripts/refresh-requester-profiles.js \
 
 ## 模型输出与失败定位
 
-以下为v6工作区源码行为，尚未部署。当前正式版本仍为v5/e8d75d9。
+以下v6后端行为已于2026-12-03以ddc8d3e部署。构建与进程健康已确认，真实生成由操作者手工运行。
 
 模型只负责生成claim业务内容。程序统一赋予C1、C2等ID；scope可省，limitations由程序根据实际输入和资料缺口生成。新提取、离线发布、当前结果与DSH预览均只接受behavior、communication、needs，旧personality不做别名转换。
 
