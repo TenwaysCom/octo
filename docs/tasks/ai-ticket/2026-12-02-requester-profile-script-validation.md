@@ -213,4 +213,12 @@ Server 42项定向测试通过（refresh service 11、CLI 10、export 13、worke
 
 ## 2026-12-03 手工返回逐人错误码
 
-用户要求错误码也在命令返回结果显示。刷新结果增加 errors 数组，每项为 requesterId、stage、errorCode，无失败时为空；沿用已分类的安全诊断，不返回原文。CLI 原有计数、incomplete/退出1及手工锁等待保持。Worker 汇总仅输出计数，避免返回数组中的原始人员ID进入共享汇总日志。本次不改变模型协议、来源、整人校验、DB/API或选人方式，不为返回字段调整而再次调用真实模型。3个定向文件38项检查、Server tsc --noEmit及diff检查通过；实际发布版本与部署读回待补。
+用户要求错误码也在命令返回结果显示。刷新结果增加 errors 数组，每项为 requesterId、stage、errorCode，无失败时为空；沿用已分类的安全诊断，不返回原文。CLI 原有计数、incomplete/退出1及手工锁等待保持。Worker 汇总仅输出计数，避免返回数组中的原始人员ID进入共享汇总日志。本次不改变模型协议、来源、整人校验、DB/API或选人方式，不为返回字段调整而再次调用真实模型。3个定向文件38项检查、Server tsc --noEmit及diff检查通过；实际发布与读回见下节。
+
+## 2026-12-03 逐人错误码返回正式发布
+
+[PR #200](https://github.com/TenwaysCom/octo/pull/200)已合并，正式源码与运行manifest均为74bc6f3484463de9f0f2acc054a91f84e3b2eb9d。独立复核PASS，38项定向测试、类型检查、最终合并树与候选一致及正式隔离构建通过。统一运行包74bc6f3-5f82c96激活，API/Worker在线、健康200/ok，新增errors返回逻辑和既有手工等待锁逻辑均已安装。Worker汇总仍仅输出六项计数。
+
+Guide仍5f82c9658aaacc8a615c3f5f56cb46b2263072a2、包版本0.12.2、实际Nodev26.8.1，6e17d83旧运行包及dist保留回退。配置仍incremental/enabled=false；测试环境未更新。本次没有执行正式画像刷新或调用模型，前轮五份画像的引用校验失败仍待处理，不能用输出字段改动宣称这些画像已成功。当前画像继续保存在PostgreSQL requester_profiles.result_json，最近错误在last_error_code，未改DB/API。
+
+证据仅开发机忽略目录 .local/dev-evidence/ten-183/cli-error-codes/；正式事务及回退目录 /tmp/octo-ten183-cli-errors-release/。
