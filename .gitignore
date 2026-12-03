@@ -25,3 +25,4 @@ server/config/platform-sync.local.json
 intent_results.xlsx
 *.swp
 .zcode
+evals/.venv
