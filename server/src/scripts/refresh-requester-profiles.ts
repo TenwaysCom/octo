@@ -77,6 +77,7 @@ export async function refreshRequesterProfilesCli(argv = process.argv.slice(2)) 
   const connection = await preparePostgresConnection(uri, { config: sshConfig }), db = createPostgresDatabase(connection.postgresUri);
   try {
     if (values.apply) await ensureRequesterProfileSchema(db);
+    const lockOptions = { mode: "wait" as const, onWait: () => { process.stderr.write(JSON.stringify({ status: "waiting", stage: "server.requester_profile.lock_wait" }) + "\n"); } };
     if (imported) {
       const store = new PostgresRequesterProfileStore(db);
       const runtime = createRequesterProfileRuntime({ db, connectionString: connection.postgresUri, scope });
@@ -91,16 +92,17 @@ export async function refreshRequesterProfilesCli(argv = process.argv.slice(2)) 
           if (await store.saveSuccess(value)) count++;
         }
         return count;
-      });
+      }, lockOptions);
       return { status: written === undefined ? "locked" : "applied", target, selected: imported.length, written: written ?? 0, modelCalls: 0 };
     }
     const runtime = createRequesterProfileRuntime({ db, connectionString: connection.postgresUri, scope });
-    const counts = await runtime.refresh({ requesterId: values["requester-id"], top, apply: values.apply, model: values.model, mode });
-    return { status: values.apply ? counts?.failed ? "incomplete" : "applied" : "planned", ...counts };
+    const counts = await runtime.refresh({ requesterId: values["requester-id"], top, apply: values.apply, model: values.model, mode }, lockOptions);
+    if (counts === undefined) return { status: "locked" };
+    return { status: values.apply ? counts.failed ? "incomplete" : "applied" : "planned", ...counts };
   } finally { await db.destroy(); await connection.close(); }
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  refreshRequesterProfilesCli().then(result => { process.stdout.write(JSON.stringify(result) + "\n"); if (result.status === "incomplete") process.exitCode = 1; })
+  refreshRequesterProfilesCli().then(result => { process.stdout.write(JSON.stringify(result) + "\n"); if (result.status === "incomplete" || result.status === "locked") process.exitCode = 1; })
     .catch(error => { process.stderr.write(JSON.stringify({ status: "failed", ...requesterProfileDiagnostic(error, "source_read") }) + "\n"); process.exitCode = 1; });
 }

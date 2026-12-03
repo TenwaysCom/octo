@@ -38,13 +38,18 @@ export function requesterProfileSnapshotReader(connectionString: string, scope: 
     } finally { await db.end(); }
   };
 }
-/** Session advisory lock survives model requests, releases on exit/crash, and needs no history table. */
-export async function withRequesterProfileLock<T>(connectionString: string, scopeKey: string, execute: () => Promise<T>): Promise<T | undefined> {
+interface RequesterProfileLockOptions { mode?: "try" | "wait"; onWait?: () => void }
+/** Session advisory lock survives model requests and releases on exit/crash. Workers try; manual callers may wait. */
+export async function withRequesterProfileLock<T>(connectionString: string, scopeKey: string, execute: () => Promise<T>, options: RequesterProfileLockOptions = {}): Promise<T | undefined> {
   const client = new Client({ connectionString, connectionTimeoutMillis: 10_000 });
   await client.connect();
   try {
     const row = z.strictObject({ locked: z.boolean() }).parse((await client.query("SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS locked", [`requester-profile:${scopeKey}`])).rows[0]);
-    if (!row.locked) return undefined;
+    if (!row.locked) {
+      if (options.mode !== "wait") return undefined;
+      options.onWait?.();
+      await client.query("SELECT pg_advisory_lock(hashtextextended($1,0))", [`requester-profile:${scopeKey}`]);
+    }
     return await execute();
   } finally { await client.end(); }
 }
@@ -81,14 +86,14 @@ export function createRequesterProfileRuntime(input: { db: Kysely<DatabaseSchema
   return {
     store, readSnapshot,
     maintain: () => withRequesterProfileLock(input.connectionString, scope.scopeKey, () => maintainRequesterProfileSources({ ...input, scope, store })),
-    refresh: async (options: { requesterId?: string; top?: number; apply?: boolean; model?: boolean; scheduledPeriodStart?: string; mode?: RequesterProfileAnalysisMode } = {}) => {
+    refresh: async (options: { requesterId?: string; top?: number; apply?: boolean; model?: boolean; scheduledPeriodStart?: string; mode?: RequesterProfileAnalysisMode } = {}, lockOptions: RequesterProfileLockOptions = {}) => {
       requesterProfileTopSchema.parse(options.top ?? REQUESTER_PROFILE_DEFAULT_TOP);
       if (options.requesterId !== undefined && options.top !== undefined) throw Object.assign(new Error("PROFILE_SELECTION_REQUIRED"), { code: "PROFILE_SELECTION_REQUIRED" });
       return withRequesterProfileLock(input.connectionString, scope.scopeKey, async () => {
         const outputDir = await mkdtemp(join(tmpdir(), "octo-requester-profile-"));
         try { return await refreshRequesterProfiles({ scope, store, readSnapshot, outputDir, generationFingerprint: requesterProfileGenerationFingerprint(), ...(options.model ? { runtime: createRequesterProfileAnalysisRuntime() } : {}) }, options); }
         finally { await rm(outputDir, { recursive: true, force: true }); }
-      });
+      }, lockOptions);
     },
   };
 }
@@ -101,6 +106,10 @@ export function createRequesterProfileWorker(input: { db: Kysely<DatabaseSchema>
     maintain: async () => { await runtime.maintain(); },
     refresh: async scheduledPeriodStart => {
       const result = await runtime.refresh({ top: REQUESTER_PROFILE_DEFAULT_TOP, apply: true, model: true, mode: task.mode, scheduledPeriodStart });
+      if (result === undefined) {
+        log.info({ layer: "server", stage: "server.requester_profile.skipped", reason: "locked" }, "REQUESTER_PROFILE_REFRESH_SKIPPED");
+        return;
+      }
       log.info({ layer: "server", stage: "server.requester_profile.completed", ...result }, "REQUESTER_PROFILE_REFRESH_COMPLETED");
     },
     onError: error => log.error({ layer: "server", ...requesterProfileDiagnostic(error, "source_read") }, "REQUESTER_PROFILE_REFRESH_FAILED"),
