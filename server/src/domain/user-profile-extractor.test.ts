@@ -1,4 +1,4 @@
-import { extractProfile, profileFingerprint, validateProfile, type ProfileInput, type ProfileOutput } from "./user-profile-extractor.js";
+import { extractProfile, profileFingerprint, parseRawProfileOutput, validateProfile, type ProfileInput, type ProfileOutput } from "./user-profile-extractor.js";
 
 const input = (subjectKey = "fixture:A"): ProfileInput => ({
   subjectKey, accessScope: "fixture-only", methodVersion: "v3-draft", windowPolicy: "rolling-12-months-plus-open",
@@ -121,14 +121,14 @@ describe("user profile extraction design contract", () => {
     expect(() => validateProfile(output(), a)).toThrow("PROFILE_REFERENCE_INVALID");
     expect(() => validateProfile(output(), b)).toThrow("PROFILE_REFERENCE_INVALID");
   });
-  it("accepts contextual personality observations backed by requester messages", () => {
+  it("accepts contextual behavior observations backed by requester messages", () => {
     const a = input();
     a.evidence[0].text = "这两笔账的税额不同，我核对过行项目，请再确认舍入规则";
     a.evidence[1].text = "我逐项核对后发现总额差0.01，能否解释计算方式";
-    const o = output(); o.claims[0].kind = "personality";
+    const o = output(); o.claims[0].kind = "behavior";
     o.claims[0].statement = "在金额核对场景多次主动检查明细并追问差异";
     o.claims[0].scope = "两次金额核对事件";
-    expect(validateProfile(o, a).claims[0].kind).toBe("personality");
+    expect(validateProfile(o, a).claims[0].kind).toBe("behavior");
     a.evidence[1].role = "other";
     expect(() => validateProfile(o, a)).toThrow("PROFILE_ROLE_UNVERIFIED");
   });
@@ -155,4 +155,61 @@ describe("user profile extraction design contract", () => {
     expect(next.status).toBe("failed"); expect(next.revision).toBeUndefined();
     expect(d.client.createJsonCompletion).toHaveBeenCalledOnce();
   });
+  it("normalizes valid raw claims without model IDs, scope or limitations", async () => {
+    const d = deps();
+    const raw = { claims: [{ kind: "behavior", statement: "核对异常时先查看明细", basis: "explicit", status: "supported", evidenceIds: ["E1"] }, { kind: "communication", statement: "核对时要求步骤说明", basis: "explicit", status: "supported", evidenceIds: ["E2"] }] };
+    d.input.limitations = ["程序确认的讨论缺口"];
+    d.client.createJsonCompletion.mockResolvedValueOnce({ content: JSON.stringify(raw), model: "fixture" });
+    const result = await extractProfile(d);
+    expect(result.status).toBe("ready");
+    expect(result.revision?.output.claims.map(claim => claim.id)).toEqual(["C1", "C2"]);
+    expect(result.revision?.output.claims.every(claim => !("scope" in claim) && claim.counterEvidenceIds.length === 0)).toBe(true);
+    expect(result.revision?.output.limitations).toEqual(d.input.limitations);
+    expect(d.client.createJsonCompletion).toHaveBeenCalledOnce();
+  });
+  it("ignores raw IDs and limitations but preserves canonical IDs on later validation", () => {
+    const raw = { ...output(), claims: [{ ...output().claims[0], id: { private: "not-an-id" } }], limitations: { invented: "model-only" } };
+    const normalized = parseRawProfileOutput(raw, input());
+    expect(normalized.claims[0].id).toBe("C1");
+    expect(normalized.limitations).toEqual([]);
+    normalized.claims[0].id = "C7";
+    expect(validateProfile(normalized, input()).claims[0].id).toBe("C7");
+    expect(() => parseRawProfileOutput({ ...raw, inventedField: "must-not-strip" }, input())).toThrow("PROFILE_OUTPUT_SCHEMA_INVALID");
+  });
+  it("rejects personality in raw and canonical outputs without alias conversion", () => {
+    const legacy = { ...output(), claims: [{ ...output().claims[0], kind: "personality" }] };
+    expect(() => parseRawProfileOutput(legacy, input())).toThrow("PROFILE_OUTPUT_SCHEMA_INVALID");
+    expect(() => validateProfile(legacy, input())).toThrow("PROFILE_OUTPUT_SCHEMA_INVALID");
+  });
+  it("keeps exact safe diagnostics for provider, JSON, schema, claims and source rechecks", async () => {
+    const cases = [
+      { stage: "model_request", errorCode: "ZCODE_TIMEOUT", error: Object.assign(new Error("private-provider-detail"), { code: "ZCODE_TIMEOUT" }) },
+      { stage: "model_request", errorCode: "PROFILE_MODEL_REQUEST_FAILED", error: Object.assign(new Error("private-provider-detail"), { code: "PRIVATE_CREDENTIAL_VALUE" }) },
+      { stage: "json_parse", errorCode: "PROFILE_JSON_INVALID", content: "private-invalid-json" },
+      { stage: "output_schema", errorCode: "PROFILE_OUTPUT_SCHEMA_INVALID", content: JSON.stringify({ claims: [{ ...output().claims[0], kind: "private-invalid-kind" }] }), path: "claims.0.kind" },
+      { stage: "claim_validation", errorCode: "PROFILE_REFERENCE_INVALID", content: JSON.stringify({ claims: [output().claims[0], { ...output().claims[0], evidenceIds: ["private-foreign-evidence"] }] }), path: "claims.1.evidenceIds.0" },
+    ];
+    for (const value of cases) {
+      const d = deps();
+      if (value.error) d.client.createJsonCompletion.mockRejectedValueOnce(value.error);
+      else d.client.createJsonCompletion.mockResolvedValueOnce({ content: value.content!, model: "fixture" });
+      const result = await extractProfile(d);
+      expect(result).toMatchObject({ status: "failed", errorCode: value.errorCode, diagnostic: { stage: value.stage, errorCode: value.errorCode, actionRunId: "fixture-run" } });
+      if (result.status !== "failed") throw new Error("Expected failed extraction");
+      if (value.path) expect(result.diagnostic.issues).toContainEqual({ path: value.path, code: value.stage === "output_schema" ? "invalid_value" : "custom" });
+      expect(result.revision).toBeUndefined();
+      expect(JSON.stringify(result.diagnostic)).not.toContain("private-");
+      expect(JSON.stringify(result.diagnostic)).not.toContain("PRIVATE_CREDENTIAL_VALUE");
+      expect(d.client.createJsonCompletion).toHaveBeenCalledOnce();
+    }
+    const d = deps();
+    const result = await extractProfile({ ...d, readCurrentFingerprint: async () => { throw new Error("private-source-connection"); } });
+    expect(result).toMatchObject({ status: "failed", diagnostic: { stage: "source_recheck", errorCode: "PROFILE_SOURCE_RECHECK_FAILED" } });
+    expect(JSON.stringify(result)).not.toContain("private-source-connection");
+  });
+  it("defaults missing counter references without repairing a conflicting claim", () => {
+    const { counterEvidenceIds: _counter, ...claim } = output().claims[0];
+    expect(() => parseRawProfileOutput({ claims: [{ ...claim, status: "conflicting" }] }, input())).toThrow("PROFILE_CONFLICT_INVALID");
+  });
+
 });

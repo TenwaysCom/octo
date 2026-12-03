@@ -58,7 +58,7 @@ it('single-person publication retains exact originals and all source fingerprint
   expect(profile.evidence[0]?.messageId).toBe('message-0')
   expect(profile.sources.length).toBe(2)
   expect(Object.keys(profile.sources[0]!).sort()).toEqual(['fingerprint', 'ref'])
-  expect(profile.limitations).toEqual(['附件未读取', '讨论来自保存快照', '合成语义检查'])
+  expect(profile.limitations).toEqual(['附件未读取', '讨论来自保存快照'])
 })
 
 it('publication binds private source identity, references, actual snapshot and complete history', () => {
@@ -214,4 +214,10 @@ it('publishes the exact incremental sample without adding another requester wind
   const artifact = buildRequesterProfileArtifact({ sourceBundle: value.bundle, sourceRaw: JSON.stringify(value.bundle), snapshot: value.snapshot, analysis: report, now })
   expect(artifact.profiles[0]!.sources.map(item => item.ref.recordId)).toEqual(['record-a', 'record-b'])
   expect(artifact.profiles[0]!.evidence.map(item => item.id)).toEqual(['M1', 'M2'])
+})
+
+it('rejects personality in an offline full report without alias conversion', () => {
+  const value = fixture()
+  value.analysis.traits.claims[0].kind = 'personality'
+  expect(() => buildRequesterProfileArtifact({ sourceBundle: value.bundle, sourceRaw: JSON.stringify(value.bundle), snapshot: value.snapshot, analysis: value.analysis, mode: 'full' })).toThrow()
 })

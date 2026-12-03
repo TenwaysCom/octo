@@ -133,7 +133,7 @@ async function main() {
     reports.push({ user: item.alias, beforeTickets: before.tickets.length, afterTickets: item.input.tickets.length,
       initial: initial.status, updated: updated.status, unchanged: unchanged.status,
       initialClaims: initial.revision!.output.claims.length, updatedClaims: updated.revision!.output.claims.length,
-      personalityTraits: updated.revision!.output.claims.filter(c => c.kind === "personality").length,
+      behaviorTraits: updated.revision!.output.claims.filter(c => c.kind === "behavior").length,
       communicationTraits: updated.revision!.output.claims.filter(c => c.kind === "communication").length,
       needTraits: updated.revision!.output.claims.filter(c => c.kind === "needs").length,
       model: updated.revision!.model });

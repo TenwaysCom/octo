@@ -1,5 +1,6 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { logger } from "../../logger.js";
 import { join } from "node:path";
 import { extractProfile, profileFingerprint, renderProfilePrompt, type ProfileInput, type ProfileOutput } from "../../domain/user-profile-extractor.js";
 import {
@@ -137,9 +138,9 @@ describe("requester profile analysis", () => {
     expect(() => independentEvents(conflicted)).toThrow("SOURCE_EVENT_CONFLICT");
   });
 
-  it("requires requester messages for personality and communication", () => {
+  it("requires requester messages for behavior and communication", () => {
     const value = input(), events = independentEvents(subject());
-    for (const kind of ["personality", "communication"] as const) {
+    for (const kind of ["behavior", "communication"] as const) {
       expect(() => validateTraits(traits([claim({ kind })]), value, events)).toThrow("PROFILE_ROLE_UNVERIFIED");
     }
     value.evidence = value.evidence.map(item => ({ ...item, kind: "message", role: "unknown" }));
@@ -151,7 +152,7 @@ describe("requester profile analysis", () => {
   it("rejects foreign references, duplicate citations, false conflicts and Shadow-only needs", () => {
     const value = input(), events = independentEvents(subject());
     expect(() => validateTraits(traits([claim({ evidenceIds: ["foreign"] })]), value, events)).toThrow("PROFILE_REFERENCE_INVALID");
-    expect(() => validateTraits(traits([claim({ evidenceIds: ["E1", "E1"] })]), value, events)).toThrow("PROFILE_EVIDENCE_DUPLICATE");
+    expect(() => validateTraits(traits([claim({ evidenceIds: ["E1", "E1"] })]), value, events)).toThrow("PROFILE_DUPLICATE_EVIDENCE");
     expect(() => validateTraits(traits([claim({ status: "conflicting" })]), value, events)).toThrow("PROFILE_CONFLICT_INVALID");
     expect(validateTraits(traits([claim({ status: "conflicting", counterEvidenceIds: ["E3"] })]), value, events).claims).toHaveLength(1);
     value.evidence = value.evidence.map(item => ({ ...item, kind: "shadow" }));
@@ -208,11 +209,17 @@ describe("requester profile analysis", () => {
 
   it("does not turn invalid model references into a successful empty profile", async () => {
     await directoryTest(async directory => {
-      const configured = runtime({ async createJsonCompletion() { return { content: JSON.stringify(traits([claim({ evidenceIds: ["foreign"] })])), model: "stub-model" }; } });
+      const errorLog = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+      onTestFinished(() => errorLog.mockRestore());
+      const configured = runtime({ async createJsonCompletion() { return { content: JSON.stringify(traits([claim(), claim({ evidenceIds: ["foreign"] })])), model: "stub-model" }; } });
       const result = await analyzeSubject({ subject: subject(), source, runtime: configured, outputDir: directory });
       expect(result.status).toBe("failed");
-      expect("errorCode" in result ? result.errorCode : undefined).toBe("PROFILE_EXTRACTION_FAILED");
+      expect("errorCode" in result ? result.errorCode : undefined).toBe("PROFILE_REFERENCE_INVALID");
       expect(result.stages[0].status).toBe("failed");
+      expect(result.stages[0].diagnostic).toMatchObject({ stage: "claim_validation", errorCode: "PROFILE_REFERENCE_INVALID", issues: [{ path: "claims.1.evidenceIds.0", code: "custom" }] });
+      expect(errorLog).toHaveBeenCalledWith(expect.objectContaining({ subjectAlias: expect.any(String), actionRunId: expect.any(String), stage: "claim_validation", errorCode: "PROFILE_REFERENCE_INVALID", issues: [{ path: "claims.1.evidenceIds.0", code: "custom" }] }), "REQUESTER_PROFILE_ANALYSIS_STAGE_FAILED");
+      expect(JSON.stringify(errorLog.mock.calls)).not.toContain("private-base");
+      expect(JSON.stringify(errorLog.mock.calls)).not.toContain("合成需求");
       expect("traits" in result).toBe(false);
     });
   });
@@ -223,6 +230,7 @@ describe("requester profile analysis", () => {
       const result = await analyzeSubject({ subject: subject(), source, runtime: configured, outputDir: directory });
       expect(result.status).toBe("failed");
       expect(result.stages[0].providerErrorCode).toBe("DEEPSEEK_TIMEOUT");
+      expect(result).toMatchObject({ errorCode: "DEEPSEEK_TIMEOUT", diagnostic: { stage: "model_request", errorCode: "DEEPSEEK_TIMEOUT" } });
       expect(JSON.stringify(result)).not.toContain("private-provider-detail");
     });
   });
@@ -260,4 +268,8 @@ describe("requester profile analysis", () => {
     expect(fingerprint({ z: 1, A: 2, a: ["x", "y"] })).toBe(fingerprint({ a: ["x", "y"], A: 2, z: 1 }));
     expect(fingerprint(["x", "y"])).not.toBe(fingerprint(["y", "x"]));
   });
+});
+
+it("rejects failure-only selection flags instead of adding a new execution mode", () => {
+  expect(() => parseArgs(["--source-bundle", "/tmp/source.json", "--output-dir", "/tmp/output", "--failed-only"])).toThrow("CLI_ARGUMENT_INVALID");
 });

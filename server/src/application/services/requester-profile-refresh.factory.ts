@@ -10,11 +10,12 @@ import { createTicketSummaryJsonCompletionClient, readTicketSummaryProvider } fr
 import { extractProfile, profileFingerprint, PROFILE_PROMPT } from "../../domain/user-profile-extractor.js";
 import { REQUESTER_PROFILE_DEFAULT_TOP, REQUESTER_PROFILE_ANALYSIS_POLICY, type RequesterProfileAnalysisMode, requesterProfileTopSchema, requesterProfileScopeSchema, type RequesterProfileScope } from "../../domain/requester-profile.js";
 import { requesterRankingQuery, readRequesterProfileSnapshot, requesterProfileExportAdapters } from "../../scripts/export-requester-profiles.js";
-import { fingerprint, safeAnalysisCode, validateBundle, type AnalysisRuntime } from "./requester-profile-analysis.js";
+import { fingerprint, validateBundle, type AnalysisRuntime } from "./requester-profile-analysis.js";
 import { refreshRequesterProfiles, requesterProfileThreadFingerprint, type RequesterProfileSnapshot } from "./requester-profile-refresh.js";
 import { RequesterProfileWorker } from "./requester-profile-worker.js";
 import type { PlatformSyncConfig } from "../../config/platform-sync-config.js";
 import { logger } from "../../logger.js";
+import { requesterProfileDiagnostic } from "../../domain/requester-profile-error.js";
 
 const log = logger.child({ module: "requester-profiles" });
 const readonlyOptions = "-c default_transaction_read_only=on -c statement_timeout=20000 -c lock_timeout=3000";
@@ -102,6 +103,6 @@ export function createRequesterProfileWorker(input: { db: Kysely<DatabaseSchema>
       const result = await runtime.refresh({ top: REQUESTER_PROFILE_DEFAULT_TOP, apply: true, model: true, mode: task.mode, scheduledPeriodStart });
       log.info({ layer: "server", stage: "server.requester_profile.completed", ...result }, "REQUESTER_PROFILE_REFRESH_COMPLETED");
     },
-    onError: error => log.error({ layer: "server", stage: "server.requester_profile.failed", errorCode: safeAnalysisCode(error) }, "REQUESTER_PROFILE_REFRESH_FAILED"),
+    onError: error => log.error({ layer: "server", ...requesterProfileDiagnostic(error, "source_read") }, "REQUESTER_PROFILE_REFRESH_FAILED"),
   });
 }

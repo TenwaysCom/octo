@@ -2,9 +2,9 @@
 title: "TEN-183：当前提问人画像存储、API 与月度刷新"
 module: ai-ticket
 status: in_progress
-requirement_version: 5
+requirement_version: 6
 created_on: 2026-12-02
-updated_on: 2026-12-02
+updated_on: 2026-12-03
 closed_on: null
 owner: TBD
 related:
@@ -16,7 +16,7 @@ related:
 
 ## 目标
 
-按用户已确认的 v5 设计，在 Octo Server 用单张 requester_profiles 表保存当前提问人画像，提供仅按 requesterId 读取当前结果的接口，接通生成脚本、月度 Worker 与 DSH 现有展示。正式数据库全量验证仍由用户手工执行，本轮不访问正式库、不部署、不在正式环境启用任务。
+按用户已确认的 v6 设计，在 Octo Server 用单张 requester_profiles 表保存当前提问人画像，提供仅按 requesterId 读取当前结果的接口，接通生成脚本、月度 Worker 与 DSH 现有展示。正式数据库全量验证仍由用户手工执行，本轮不访问正式库、不部署、不在正式环境启用任务。
 
 ## 验收标准
 
@@ -30,7 +30,13 @@ related:
 
 - [x] AC8 incremental默认，按创建或提问时间稳定取最近最多30张；实际prompt最多120000字符，超限整票减样，最新单票仍超则0调用失败；一次直接生成，不做汇总；显式full保留旧流程；所有入口及Worker一致，样本范围入程序说明，近期结论不夸大长期行为。
 
+- [x] AC9 失败分为模型调用、JSON解析、输出结构、claim依据、来源复查和保存等阶段；受控具体错误码贯穿日志及当前last_error_code，日志含有上限的安全字段路径，不记录原文/原始异常文本，不增加运行历史或DB/API字段。
+- [x] AC10 模型只提供业务claim，程序生成C1/C2，scope可选，limitations由程序生成；canonical kind仅behavior/communication/needs，personality直接拒绝，含旧字段的artifact不做兼容转换。
+- [x] AC11 常规TopN选择和incremental/full模式保留，不新增失败者模式或专用CLI参数；一条claim无效仍整人失败，不加逐条过滤、partial发布、自动修复或重试。
+
 ## 背景与范围
+
+2026-12-03 v6补充：用户确认先做错误分类和字段统一；随后明确不能增加失败者模式，旧personality不兼容直接舍弃。逐条过滤仍不实现。改提示词/字段协议会进入方法指纹，升级首次手工运行可能重新生成既有成功者；之后输入/方法不变仍复用。自动生成暂不启用。本轮沿用用户跳过验证要求，不运行测试/build/DB/模型，不自动提交部署。
 
 2026-12-02 v5补充：默认使用incremental模式，只分析提问人最近30张工单，120000字符预算，一次模型调用直接生成，不做分块汇总。原全量分块流程保留为显式full模式。优化画像提示词，使近期观察有范围、有依据，不夸大为长期特征。月度Top20人数、单当前结果/API及调度默认关闭不变。用户明确不用验证，本轮不运行测试、build、数据库验收或真实模型。
 
@@ -40,7 +46,7 @@ TEN-183 每月更新工单数量Top20提问人的AI画像。用户已验收单�
 
 ## 方案与决策
 
-v5为当前有效方案：一张requester_profiles，result_json仅当前结论及依据，身份与模型/方法/覆盖/来源指纹/最近更新状态随当前行保存。scope_key由服务端应用/租户及配置来源确定；本轮沿用明确单工单表的来源配置，调用方只传requesterId。没有历次run、历史画像或批次账本。生成成功原子upsert，失败只更新最近状态并保留有效结果；Worker运行保护使用数据库锁，不新增队列或历史表。
+v6为当前有效方案：一张requester_profiles，result_json仅当前结论及依据，身份与模型/方法/覆盖/来源指纹/最近更新状态随当前行保存。scope_key由服务端应用/租户及配置来源确定；本轮沿用明确单工单表的来源配置，调用方只传requesterId。没有历次run、历史画像或批次账本。生成成功原子upsert，失败只更新最近状态并保留有效结果；Worker运行保护使用数据库锁，不新增队列或历史表。
 
 生成和存储属于Octo Server。DSH仅读取与展示，生产不依赖开发机私有JSON；显式本地预览可兼容既有脱敏artifact。生成模型沿用既有配置；本轮优先用已有单人真实模型输出验证新链路，不追加真实外发调用。默认限制说明从资料完整性生成，不保存模型随意生成的日期/分块诊断。
 
@@ -142,3 +148,39 @@ Server 42项定向测试通过（refresh service 11、CLI 10、export 13、worke
 实际配置为requesterProfiles未配置，故没有启动画像生成或维护循环，也没有自动调用模型。DSH读取的来源配置和正式画像生成业务验收尚未完成。PR合并后读回Linear状态为Done，保留平台当前状态，业务验收边界在本记录单列。本轮未运行测试、正式库全量或真实模型；构建及进程健康不能替代业务验收。
 
 发布证据仅存开发机忽略目录.local/dev-evidence/ten-183/release/，正式回退事务记录在/tmp/octo-ten183-release/。现有事务支持同提交--rollback恢复旧运行包和dist，不回退数据库。cursor-team-kit的deslop/control-cli在当前环境不可用，未声称执行。
+
+## v6 实施
+
+背景：用户手工Top2后执行Top20，2人复用、9人新生成成功、9人失败。18次新模型请求均HTTP200且非空、未标记截断；失败码全为PROFILE_EXTRACTION_FAILED。原catch吞掉具体异常，失败临时目录已清理，无法还原每条实际校验项。此事实不等于9条均为同一种输出问题。
+
+数据形状：模型raw claims在边界解析为canonical ProfileOutput。failed status携带有stage、具体errorCode、有限安全issues路径的typed diagnostic；analysis和refresh保留该信息，数据库仍只用当前last_error_code，不新增历史或API诊断字段。
+
+方案对比：直接全链改throw会改变extractProfile原有status及旧结果保留语义；采用扩展failed返回并在内部有类型传递，保留调用契约。输出解析与canonical校验分开，模型不负责ID和程序限制。
+
+吞吐检查点：
+- 阻塞前置：确认v6只错误分类/字段统一，排除失败者模式、旧personality兼容和逐条过滤。
+- 独立工作：后端单一所有者修改耦合的输出/诊断链；DSH仅删除preview别名；根代理独立整理docs。
+- 共享状态：源码路径互斥，不改正式库、模型任务或配置。
+- 最小拆分：不新增DB/API字段、执行模式、自动重试或运行历史表。
+
+本地源码实现完成。上述勾选表示已实现，不代表运行验收。测试源码已更新但本轮不执行；尚未提交、部署或重跑失败者。
+
+### v6 源码完成记录
+
+后端修改10个源文件含新增requester-profile-error.ts，并更新6份直接相关测试源码。DSH修改preview契约及对应测试源码，删除旧personality别名转换；预览和正式结构统一为behavior/communication/needs。
+
+新增受控diagnostic含stage、具体errorCode、最多8条已知字段路径和安全actionRunId。示例为output_schema / PROFILE_OUTPUT_SCHEMA_INVALID / claims.0.kind，或claim_validation / PROFILE_REFERENCE_INVALID / claims.1.evidenceIds.0。已知provider timeout等代码保留，未知错误按所在阶段使用安全fallback；模型名与请求ID也经安全边界处理。logger独立记录具体失败，last_error_code继续存当前最近码，失败状态写入本身失败亦有安全日志。
+
+模型raw只负责业务claim。id和limitations即使返回也忽略，程序赋C1/C2并生成受控限制；scope可省，反例列表缺省[]但conflicting仍需有效反例。canonical保存校验不重新编号。离线publish不再合入报告或模型自造的limitations。
+
+保留整人原子校验、角色/引用/独立事件和来源身份检查。未增加failed-only、失败者模式、partial发布、自动修复/重试或新DB/API字段；旧personality直接拒绝。没有因本次修改删除或改写正式数据库记录。
+
+本轮仅阅读改动并整理源码，没有运行测试、build、lint、typecheck、CLI、DB、模型或浏览器。没有commit、push、部署或重跑。当前正式环境仍为v5/e8d75d9；新诊断仅在未来部署本次源码后生效。本次无法补回历史9条失败的已丢失细节。
+
+### v6 正式发布准备 · 2026-12-03
+
+用户已要求线上更新。仅执行发布必需构建及正式版本/进程/健康读回，不运行业务测试或模型。初次构建发现旧validate-user-profile-extractor报告仍比较personality，已同步为behaviorTraits/behavior，未执行该验证脚本。
+
+发布前正式版本仍e8d75d9，API/Worker在线，无活动手工画像进程；画像来源已由用户手工配置，mode=incremental，enabled=false。发布保留当前配置，不启用自动生成，不重跑失败者。Guide继续固定5f82c9658aaacc8a615c3f5f56cb46b2263072a2，沿用现有统一发布事务及回退，使用独立r6事务目录。
+
+本轮源码会提交为新的补丁PR，不复用已合并PR197。发布SHA及激活结果待记录。

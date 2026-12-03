@@ -7,11 +7,13 @@
 
 ## 当前接入设计（2026-12-02）
 
-TEN-183采用用户已确认的单表当前结果方案，详见[当前运行与接口说明](requester-profile-scripts.md)。Octo只保存一份当前成功结果，API仅按requesterId读取；不保存历史run/画像/批次。正式结果为schemaVersion、claims、evidence、可选limitations；不加入improvements。行为类别正式名为behavior，提炼层暂沿用personality内部名，正式存储和展示为behavior。模型日期、计数、角色和资料缺口由程序处理，依据自包含来源显示信息。
+TEN-183采用用户已确认的单表当前结果方案，详见[当前运行与接口说明](requester-profile-scripts.md)。Octo只保存一份当前成功结果，API仅按requesterId读取；不保存历史run/画像/批次。正式结果为schemaVersion、claims、evidence、可选limitations；不加入improvements。行为类别正式名为behavior，提取、离线artifact、正式存储和展示统一为behavior，不再接受或转换旧personality。模型日期、计数、角色和资料缺口由程序处理，依据自包含来源显示信息。
 
 本文下方关于profiles/runs/sources、历史revision及增量advisor的内容属于较早方案，不是当前存储/API实施契约；原型验证与设计历史保留用于追溯。近12个月窗口已不采用。v5默认incremental模式，每次只分析最近最多30张工单，完整prompt预算120000字符，一次生成。原全部已收录历史的分块归纳保留为显式full模式。
 
 v5提示词要求仅描述输入样本中的工作互动行为、沟通方式和需求观察。近期样本不代表长期稳定人格；重复模式需要不同独立事件支持，明确表述也要保留适用条件。反例、本人原文角色和引用校验继续生效。增量模式不把旧画像当证据，不追加improvements。
+
+v6把模型raw claims与程序canonical输出分开。程序生成claim ID，scope可选，模型不生成limitations；错误以安全stage、具体code和有限字段路径贯穿到日志与当前错误记录。不增加失败者模式或逐条过滤。下方personality及旧提示词示例属于历史设计，不是当前可接受协议。
 
 ## 与既有方法的关系
 

@@ -1,6 +1,6 @@
 # AI Ticket Tasks
 
-- [TEN-183：提问人画像脚本与单人验证](2026-12-02-requester-profile-script-validation.md) — in_progress（v5已部署，待业务验收）；PR #197 / e8d75d9已上线，默认近期30工单/120K字符/单次生成；构建及进程健康通过，线上画像任务未配置；本轮未运行测试或正式生成。
+- [TEN-183：提问人画像脚本与单人验证](2026-12-02-requester-profile-script-validation.md) — in_progress（v6源码完成，未验证/部署）；新增具体错误分类和behavior字段统一，移除personality兼容；不加失败者模式或逐条过滤。线上仍为v5/e8d75d9，本轮按要求未运行验证或重跑。
 
 - [Lark Ticket AI：Hermes Agent AI 页签需求确认](2026-10-21-lark-hermes-answer-tab.md) — done（v6）；Sources Server 实时 / 历史事件及 FE 卡片已接通并部署，定向回归与构建通过；用户确认正文 Inline citation 暂不处理，真实模型 / 完整流程验收未恢复。
 

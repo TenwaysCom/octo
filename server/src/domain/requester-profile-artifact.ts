@@ -1,6 +1,9 @@
 /** Server-owned snapshot and artifact boundary for requester profile generation. */
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { requesterProfileClaimSchema, validateRequesterProfileClaims } from "./requester-profile.js";
+import { RequesterProfileError } from "./requester-profile-error.js";
+export { requesterProfileClaimSchema } from "./requester-profile.js";
 
 const identity = z.string().min(1).max(200);
 const timestamp = z.iso.datetime({ offset: true });
@@ -60,11 +63,6 @@ export const requesterProfileEvidenceSchema = z.strictObject({
   role: z.enum(['requester', 'other', 'unknown']), excerpt: text,
   createdAt: timestamp.optional(), messageId: text.optional(), version: text, eventKey: text,
 })
-export const requesterProfileClaimSchema = z.strictObject({
-  id: text, kind: z.enum(['communication', 'needs', 'personality']), statement: text,
-  scope: z.string().optional(), basis: z.enum(['explicit', 'repeated']), status: z.enum(['supported', 'conflicting']),
-  evidenceIds: z.array(text).min(1), counterEvidenceIds: z.array(text),
-})
 export const requesterProfileSourceSchema = z.strictObject({
   label: text, observedAt: timestamp, latestSyncedAt: timestamp.optional(), limitations: z.array(z.string()),
 })
@@ -94,16 +92,12 @@ const artifactProfileSchema = savedRequesterProfileSchema.extend({
     if (event !== undefined && event !== item.eventKey) invalid('Conflicting event keys for one Ticket')
     events.set(ref, item.eventKey)
   }
-  for (const claim of profile.claims) {
-    const refs = [...claim.evidenceIds, ...claim.counterEvidenceIds]
-    if (new Set(refs).size !== refs.length || refs.some(id => !evidence.has(id))) { invalid('Invalid claim reference'); continue }
-    const support = claim.evidenceIds.flatMap(id => { const item = evidence.get(id); return item ? [item] : [] })
-    const primary = support.filter(item => item.kind === 'ticket_field' || item.kind === 'message' && item.role === 'requester')
-    if ((claim.status === 'conflicting') !== (claim.counterEvidenceIds.length > 0)) invalid('Conflict must include counter evidence')
-    if (claim.kind !== 'needs' && refs.some(id => { const item = evidence.get(id); return item?.kind !== 'message' || item.role !== 'requester' || !item.messageId })) invalid('Requester original message required')
-    if (claim.kind === 'needs' && !primary.length) invalid('Original request evidence required')
-    const repeated = claim.kind === 'needs' ? primary : support
-    if (claim.basis === 'repeated' && (new Set(repeated.map(item => item.eventKey)).size < 2 || new Set(repeated.map(item => key(item.ref))).size < 2)) invalid('Independent events required')
+  try {
+    validateRequesterProfileClaims(profile.claims, profile.evidence.map(item => ({ ...item, ticketKey: key(item.ref) })), { requireEvents: true, requireMessageId: true })
+  } catch (error) {
+    if (!(error instanceof RequesterProfileError)) throw error
+    const path = error.diagnostic.issues?.[0]?.path.split('.').map(part => /^\d+$/.test(part) ? Number(part) : part) ?? []
+    context.addIssue({ code: 'custom', message: error.code, path })
   }
 })
 export const requesterProfileArtifactSchema = z.strictObject({

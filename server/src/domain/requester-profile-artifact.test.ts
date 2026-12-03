@@ -94,3 +94,11 @@ describe("requester profile artifact boundary", () => {
     expect(requesterProfileArtifactSchema.safeParse(value).success).toBe(false);
   });
 });
+
+it("uses behavior and rejects personality in saved offline artifacts", () => {
+  const value = artifact();
+  value.profiles[0].claims[0].kind = "behavior";
+  expect(requesterProfileArtifactSchema.parse(value).profiles[0].claims[0].kind).toBe("behavior");
+  const legacy = { ...value, profiles: [{ ...value.profiles[0], claims: [{ ...value.profiles[0].claims[0], kind: "personality" }] }] };
+  expect(requesterProfileArtifactSchema.safeParse(legacy).success).toBe(false);
+});

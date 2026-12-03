@@ -1,5 +1,6 @@
 /** Validate explicit local inputs and publish saved observations; never reads a database or calls a model. */
 import { randomUUID } from 'node:crypto'
+import { requesterProfileDiagnostic } from '../domain/requester-profile-error.js'
 import { lstat, mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -118,7 +119,7 @@ export function buildRequesterProfileArtifact({ sourceBundle, sourceRaw, snapsho
     return {
       subject: { ...subject.identity, name: subject.displayName }, generatedAt: report.generatedAt, model: models.join(', '), methodVersion: input.methodVersion,
       source: requesterProfileSourceSchema.parse(bundle.source), claims: traits.claims, evidence,
-      limitations: [...new Set([...input.limitations, ...report.limitations, ...traits.limitations])], sources,
+      limitations: [...new Set(input.limitations)], sources,
     }
   })
   return requesterProfileArtifactSchema.parse({ schemaVersion: 1, generatedAt: now.toISOString(), profiles })
@@ -186,5 +187,5 @@ async function main(): Promise<void> {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  main().catch(error => { process.stderr.write(JSON.stringify({ status: 'failed', errorCode: error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'PROFILE_PUBLICATION_INVALID' }) + '\n'); process.exitCode = 1 })
+  main().catch(error => { process.stderr.write(JSON.stringify({ status: 'failed', ...requesterProfileDiagnostic(error, 'publish') }) + '\n'); process.exitCode = 1 })
 }

@@ -4,8 +4,10 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
 import type { JsonCompletionClient } from "../../adapters/ai/json-completion-client.js";
-import { extractProfile, profileFingerprint, profileInputSchema, profileOutputSchema, renderProfilePrompt, PROFILE_PROMPT, type ProfileInput } from "../../domain/user-profile-extractor.js";
+import { extractProfile, profileFingerprint, profileInputSchema, profileOutputSchema, renderProfilePrompt, PROFILE_PROMPT, validateProfile, type ProfileInput } from "../../domain/user-profile-extractor.js";
 
+import { logger } from "../../logger.js";
+import { RequesterProfileError, requesterProfileDiagnostic, requesterProfileDiagnosticSchema, requesterProfileLogModel, safeRequesterProfileCode, type RequesterProfileStage } from "../../domain/requester-profile-error.js";
 import { REQUESTER_PROFILE_ANALYSIS_POLICY, REQUESTER_PROFILE_DEFAULT_MODE, requesterProfileAnalysisModeSchema, type RequesterProfileAnalysisMode } from "../../domain/requester-profile.js";
 
 export const ANALYSIS_VERSION = "requester-profile-analysis/v2";
@@ -151,26 +153,7 @@ export function chunkProfileInput(input: ProfileInput, limits: AnalysisLimits = 
   return chunks;
 }
 export function validateTraits(value: unknown, input: ProfileInput, events = new Map<string, string>()): Traits {
-  const output = parse(traitsSchema, value, "PROFILE_OUTPUT_INVALID");
-  const refs = new Map(input.evidence.map(item => [item.id, item]));
-  unique(output.claims.map(claim => claim.id), "PROFILE_CLAIM_DUPLICATE");
-  for (const claim of output.claims) {
-    const ids = [...claim.evidenceIds, ...claim.counterEvidenceIds];
-    unique(ids, "PROFILE_EVIDENCE_DUPLICATE");
-    const selected = ids.map(id => refs.get(id));
-    if (selected.some(item => !item)) fail("PROFILE_REFERENCE_INVALID");
-    if (claim.kind !== "needs" && selected.some(item => item?.kind !== "message" || item.role !== "requester")) fail("PROFILE_ROLE_UNVERIFIED");
-    const primary = claim.evidenceIds.flatMap(id => { const item = refs.get(id); return item && (item.kind === "ticket_field" || item.kind === "message" && item.role === "requester") ? [item] : []; });
-    if (!primary.length) fail("PROFILE_PRIMARY_EVIDENCE_REQUIRED");
-    if (claim.basis === "repeated") {
-      const keys = new Set(primary.map(item => item.ticketKey));
-      if (keys.size < 2) fail("PROFILE_REPETITION_UNSUPPORTED");
-      if ([...keys].some(key => !events.has(key))) fail("PROFILE_EVENT_IDENTITY_REQUIRED");
-      if (new Set([...keys].map(key => events.get(key))).size < 2) fail("PROFILE_EVENTS_NOT_INDEPENDENT");
-    }
-    if ((claim.status === "conflicting") !== (claim.counterEvidenceIds.length > 0)) fail("PROFILE_CONFLICT_INVALID");
-  }
-  return { ...output, limitations: [...new Set([...input.limitations, ...output.limitations])] };
+  return validateProfile(value, input, events);
 }
 export function validateImprovements(value: unknown, input: ProfileInput): Improvements {
   const output = parse(improvementsSchema, value, "IMPROVEMENTS_OUTPUT_INVALID");
@@ -222,16 +205,15 @@ async function writePrivate(path: string, value: unknown): Promise<void> {
   await rename(temporary, path);
 }
 export function safeAnalysisCode(error: unknown): string {
-  const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
-  return typeof code === "string" && /^[A-Z0-9_]+$/.test(code) ? code : "ANALYSIS_FAILED";
+  return safeRequesterProfileCode(error);
 }
 const numericDiagnosticsSchema = z.record(z.string(), z.number());
 function safeDiagnostics(value: unknown): Record<string, number> | null {
   if (!value || typeof value !== "object") return null;
-  const fields = z.object({ responseHeadersMs: z.number().optional(), totalMs: z.number().optional(), httpStatus: z.number().optional(), promptTokens: z.number().optional(), completionTokens: z.number().optional(), totalTokens: z.number().optional(), reasoningTokens: z.number().optional() }).parse(value);
-  return numericDiagnosticsSchema.parse(Object.fromEntries(Object.entries(fields).filter(([, item]) => item !== undefined)));
+  const parsed = z.object({ responseHeadersMs: z.number().optional(), totalMs: z.number().optional(), httpStatus: z.number().optional(), promptTokens: z.number().optional(), completionTokens: z.number().optional(), totalTokens: z.number().optional(), reasoningTokens: z.number().optional() }).safeParse(value);
+  return parsed.success ? numericDiagnosticsSchema.parse(Object.fromEntries(Object.entries(parsed.data).filter(([, item]) => item !== undefined))) : null;
 }
-const stageSchema = z.object({ name: text, provider: text, configuredModel: text.nullable(), startedAt: text, status: z.enum(["running", "ready", "failed"]), cacheHit: z.boolean(), diagnostics: z.record(z.string(), z.number()).nullable(), model: text.optional(), generatedAt: text.optional(), durationMs: z.number().optional(), errorCode: text.optional(), providerErrorCode: text.optional() });
+const stageSchema = z.object({ diagnostic: requesterProfileDiagnosticSchema.optional(), actionRunId: text.optional(), name: text, provider: text, configuredModel: text.nullable(), startedAt: text, status: z.enum(["running", "ready", "failed"]), cacheHit: z.boolean(), diagnostics: z.record(z.string(), z.number()).nullable(), model: text.optional(), generatedAt: text.optional(), durationMs: z.number().optional(), errorCode: text.optional(), providerErrorCode: text.optional() });
 type AnalysisStage = z.infer<typeof stageSchema>;
 export interface AnalysisRuntime {
   client: JsonCompletionClient;
@@ -246,18 +228,24 @@ export async function analyzeSubject({ subject: rawSubject, source, runtime, out
   const chunks = mode === "incremental" ? [input] : chunkProfileInput(input, limits), sourceCoverage = coverage(input, chunks), events = independentEvents(subject), stages: AnalysisStage[] = [];
   const subjectAlias = fingerprint(input.subjectKey).slice(0, 16), startedAt = new Date().toISOString(), started = Date.now();
   const base = { analysisMode: mode, analysisWindow: subject.analysisWindow, subjectKey: input.subjectKey, displayName: subject.displayName, ...(subject.identity ? { identity: subject.identity } : {}), ticketIndex: subject.ticketIndex ?? [], evidenceIndex: subject.evidenceIndex ?? input.evidence, inputFingerprint: fingerprint(input), coverage: sourceCoverage, startedAt, methodVersion: input.methodVersion };
+  const checkCurrent = async () => {
+    try { if (!await isCurrent()) throw new RequesterProfileError({ stage: "source_recheck", errorCode: "SOURCE_BUNDLE_CHANGED" }); }
+    catch (error) { throw new RequesterProfileError(requesterProfileDiagnostic(error, "source_recheck")); }
+  };
   const summary = () => ({ provider: runtime.provider, configuredModel: runtime.configuredModel, models: [...new Set(stages.flatMap(stage => stage.model ? [stage.model] : []))], durationMs: Date.now() - started, stages });
   async function runStage<T>(name: string, stageInput: ProfileInput, context: string, validate: (value: unknown) => T, extract: boolean): Promise<T> {
-    if (!await isCurrent()) fail("SOURCE_BUNDLE_CHANGED");
+    await checkCurrent();
     const cacheKey = fingerprint({ version: ANALYSIS_VERSION, mode, policy: REQUESTER_PROFILE_ANALYSIS_POLICY[mode], prompt: PROFILE_PROMPT, runtime: runtime.runtimeFingerprint, provider: runtime.provider, model: runtime.configuredModel, name, stageInput, context, events: [...events].sort() });
     const cachePath = join(outputDir, ".cache", cacheKey + ".private.json");
     let cached: unknown;
     try { cached = JSON.parse(await readFile(cachePath, "utf8")); } catch (error) { if (!(error instanceof SyntaxError) && !(error && typeof error === "object" && "code" in error && error.code === "ENOENT")) throw error; }
     const cache = z.object({ cacheKey: text, status: z.literal("ready"), result: z.unknown(), stage: stageSchema }).safeParse(cached);
     if (cache.success && cache.data.cacheKey === cacheKey) { const result = validate(cache.data.result); stages.push({ ...cache.data.stage, cacheHit: true, durationMs: 0 }); return result; }
-    const stage: AnalysisStage = { name, provider: runtime.provider, configuredModel: runtime.configuredModel, startedAt: new Date().toISOString(), status: "running", cacheHit: false, diagnostics: null };
+    const actionRunId = `profile-${subjectAlias}-${name}-${cacheKey.slice(0, 8)}`;
+    const stage: AnalysisStage = { actionRunId, name, provider: runtime.provider, configuredModel: runtime.configuredModel, startedAt: new Date().toISOString(), status: "running", cacheHit: false, diagnostics: null };
     stages.push(stage);
     const began = Date.now();
+    let failureStage: RequesterProfileStage = "model_request";
     const client: JsonCompletionClient = { createJsonCompletion: async request => {
       const prompt = context ? request.prompt + context : request.prompt;
       if (prompt.length > (mode === "incremental" ? REQUESTER_PROFILE_ANALYSIS_POLICY.incremental.maxPromptChars : name.startsWith("chunk-") ? limits.maxChunkChars + 10_000 : limits.maxFinalChars + 10_000)) fail("MODEL_PROMPT_EXCEEDS_BUDGET");
@@ -267,20 +255,29 @@ export async function analyzeSubject({ subject: rawSubject, source, runtime, out
     try {
       let result: T;
       if (extract) {
-        const extracted = await runtime.extractor.extractProfile({ client, input: stageInput, actionRunId: `profile-${subjectAlias}-${name}-${cacheKey.slice(0, 8)}`, now: () => new Date(), readCurrentFingerprint: async () => await isCurrent() ? runtime.extractor.profileFingerprint(stageInput) : "superseded" });
-        if (extracted.status !== "ready" || !extracted.revision) fail(extracted.status === "superseded" ? "SOURCE_BUNDLE_CHANGED" : extracted.errorCode ?? "PROFILE_EXTRACTION_FAILED");
+        const extracted = await runtime.extractor.extractProfile({ client, input: stageInput, actionRunId, now: () => new Date(), readCurrentFingerprint: async () => { await checkCurrent(); return runtime.extractor.profileFingerprint(stageInput); } });
+        if (extracted.status === "failed") throw new RequesterProfileError(extracted.diagnostic);
+        if (extracted.status === "superseded") throw new RequesterProfileError({ stage: "source_recheck", errorCode: "SOURCE_BUNDLE_CHANGED", actionRunId });
+        failureStage = "claim_validation";
         result = validate(extracted.revision.output); stage.generatedAt = extracted.revision.generatedAt;
       } else { const response = await client.createJsonCompletion({ prompt: IMPROVEMENTS_PROMPT, actionRunId: `profile-${subjectAlias}-${name}-${cacheKey.slice(0, 8)}`, reasoningEffort: "low" }); result = validate(JSON.parse(response.content)); stage.generatedAt = new Date().toISOString(); }
-      if (!await isCurrent()) fail("SOURCE_BUNDLE_CHANGED");
-      stage.durationMs = Date.now() - began; stage.status = "ready"; await writePrivate(cachePath, { cacheKey, status: "ready", result, stage }); return result;
-    } catch (error) { stage.durationMs = Date.now() - began; stage.status = "failed"; stage.errorCode = safeAnalysisCode(error); await writePrivate(cachePath, { cacheKey, status: "failed", stage }); throw error; }
+      await checkCurrent();
+      stage.durationMs = Date.now() - began; stage.status = "ready"; failureStage = "analysis"; await writePrivate(cachePath, { cacheKey, status: "ready", result, stage }); return result;
+    } catch (error) {
+      const diagnostic = requesterProfileDiagnostic(error, failureStage, actionRunId);
+      stage.durationMs = Date.now() - began; stage.status = "failed"; stage.errorCode = diagnostic.errorCode; stage.diagnostic = diagnostic;
+      logger.error({ layer: "server", module: "requester-profiles", subjectAlias, analysisStage: name, provider: requesterProfileLogModel(runtime.provider), model: requesterProfileLogModel(stage.model), configuredModel: requesterProfileLogModel(runtime.configuredModel), ...diagnostic }, "REQUESTER_PROFILE_ANALYSIS_STAGE_FAILED");
+      try { await writePrivate(cachePath, { cacheKey, status: "failed", stage }); }
+      catch { logger.warn({ layer: "server", module: "requester-profiles", subjectAlias, actionRunId, stage: "analysis", errorCode: "ANALYSIS_FAILED" }, "REQUESTER_PROFILE_FAILURE_CACHE_UNAVAILABLE"); }
+      throw new RequesterProfileError(diagnostic);
+    }
   }
   try {
     if (mode === "incremental") {
       const traits = await runStage("single-traits", input, "", value => validateTraits(value, input, events), true);
       const generatedAt = stages[0]?.generatedAt;
       if (!generatedAt) fail("PROFILE_GENERATION_TIME_MISSING");
-      return { ...base, status: "complete", generatedAt, traits, limitations: traits.limitations, validation: { structure: "passed", references: "passed", independentEvents: "checked-by-exported-event-key", semanticReview: "required" }, ...summary() };
+      return { ...base, status: "complete" as const, generatedAt, traits, limitations: traits.limitations, validation: { structure: "passed", references: "passed", independentEvents: "checked-by-exported-event-key", semanticReview: "required" }, ...summary() };
     }
     const results: Traits[] = [];
     for (const [index, chunk] of chunks.entries()) results.push(await runStage(`chunk-${index + 1}-traits`, chunk, "", value => validateTraits(value, chunk, events), true));
@@ -294,8 +291,12 @@ export async function analyzeSubject({ subject: rawSubject, source, runtime, out
     // Current requester profiles contain observations only; improvements are no longer generated.
     const generatedAt = stages.find(stage => stage.name === "final-traits")?.generatedAt;
     if (!generatedAt) fail("PROFILE_GENERATION_TIME_MISSING");
-    return { ...base, status: "complete", generatedAt, traits, limitations: traits.limitations, validation: { structure: "passed", references: "passed", independentEvents: "checked-by-exported-event-key", semanticReview: "required" }, ...summary() };
-  } catch (error) { return { ...base, status: safeAnalysisCode(error) === "SOURCE_BUNDLE_CHANGED" ? "superseded" : "failed", errorCode: safeAnalysisCode(error), limitations: input.limitations, ...summary() }; }
+    return { ...base, status: "complete" as const, generatedAt, traits, limitations: traits.limitations, validation: { structure: "passed", references: "passed", independentEvents: "checked-by-exported-event-key", semanticReview: "required" }, ...summary() };
+  } catch (error) {
+    const diagnostic = requesterProfileDiagnostic(error, "analysis");
+    logger.error({ layer: "server", module: "requester-profiles", subjectAlias, provider: requesterProfileLogModel(runtime.provider), configuredModel: requesterProfileLogModel(runtime.configuredModel), ...diagnostic }, "REQUESTER_PROFILE_ANALYSIS_FAILED");
+    return { ...base, status: diagnostic.errorCode === "SOURCE_BUNDLE_CHANGED" ? "superseded" as const : "failed" as const, errorCode: diagnostic.errorCode, diagnostic, limitations: input.limitations, ...summary() };
+  }
 }
 const cliOptionsSchema = z.object({ sourceBundle: text, outputDir: text, model: z.boolean(), mode: requesterProfileAnalysisModeSchema.default(REQUESTER_PROFILE_DEFAULT_MODE) }).strict();
 export function parseArgs(argv: string[]) {
@@ -321,7 +322,7 @@ export async function runRequesterProfileAnalysis(argv = process.argv.slice(2), 
     const result = await analyzeSubject({ subject, source: bundle.source, runtime, outputDir: options.outputDir, mode: options.mode, isCurrent }); profiles.push(result);
     await writePrivate(join(options.outputDir, "profile-" + fingerprint(subject.input.subjectKey).slice(0, 16) + ".private.json"), result);
     await writePrivate(join(options.outputDir, "profile-samples.private.json"), { schemaVersion: ANALYSIS_VERSION, source: bundle.source, sourceFingerprint, status: profiles.length === bundle.subjects.length && profiles.every(profile => profile.status === "complete") ? "complete" : "incomplete", profiles });
-    process.stdout.write(JSON.stringify({ stage: "subject-completed", subjectNumber: profiles.length, subjectCount: bundle.subjects.length, status: result.status, errorCode: "errorCode" in result ? result.errorCode : null, modelCalls: result.stages.filter(stage => !stage.cacheHit).length }) + "\n");
+    process.stdout.write(JSON.stringify({ stage: "subject-completed", subjectNumber: profiles.length, subjectCount: bundle.subjects.length, status: result.status, errorCode: "errorCode" in result ? result.errorCode : null, ...("diagnostic" in result ? { diagnostic: result.diagnostic } : {}), modelCalls: result.stages.filter(stage => !stage.cacheHit).length }) + "\n");
     if (result.status === "superseded") break;
   }
   return { status: profiles.length === bundle.subjects.length && profiles.every(profile => profile.status === "complete") ? "complete" : "incomplete", subjectCount: profiles.length, outputDir: options.outputDir };
