@@ -108,6 +108,8 @@ node dist/scripts/refresh-requester-profiles.js \
   --requester-id "$RP_REQUESTER_ID" --model --apply
 ```
 
+手工生成和应用离线结果会等待同一来源的画像锁，拿到锁后才开始处理；正在等待时，标准错误输出会提示 `status=waiting`、`stage=server.requester_profile.lock_wait`。只有实际处理完成才返回 `applied` 及计数。后台维护和月度 Worker 不排队，锁被占用时跳过本次轮询。
+
 首次应用会确保画像表结构。模型在数据库事务外运行，完成后复验受控来源版本再保存；输入无变化可复用原结果及生成时间。本人角色和独立事件根据来源校验，不由模型填写。工作目录内的中间材料按本轮临时目录处理并清理，不保留业务 run 历史。
 
 模型请求通过现有网络配置。若本机依赖已配置的代理，可在命令前设置 `NODE_USE_ENV_PROXY=1`；实际模型、缓存、结构校验与真实调用分别记录，不能将缓存回放算作新的生成。

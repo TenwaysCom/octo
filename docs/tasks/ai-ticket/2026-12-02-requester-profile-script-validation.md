@@ -194,3 +194,9 @@ Server 42项定向测试通过（refresh service 11、CLI 10、export 13、worke
 画像来源配置已存在，mode=incremental、enabled=false；本次保留原配置和环境文件，没有开启自动生成或重跑历史9个失败者。旧e8d75d9运行包及旧dist保留，独立事务与回退记录为/tmp/octo-ten183-r6-release/。安全证据在开发机忽略目录.local/dev-evidence/ten-183/release-r6/。
 
 本次发布范围为Octo Server。DSH本地预览删除旧别名的独立工作区改动没有随本次Server发布；生产当前结果字段原已为behavior。业务生成未验收，旧失败明细不能通过新版本倒推恢复，需要未来手工执行观察细分诊断。
+
+## 2026-12-03 手工锁冲突修复
+
+用户报告逐人重跑前六条快速返回 applied，授权修复。只读诊断确认这六人的最近尝试仍是上一轮且没有新结果；pg_try_advisory_lock 未获锁返回 undefined，被常规 CLI 当成成功。后两人实际成功，另一个人因 PROFILE_REPETITION_UNSUPPORTED 整人失败，属于独立的证据校验问题。
+
+本次修复让手工生成及应用离线结果等待既有来源锁，Worker 和来源有效性维护保留非阻塞轮询。缺失处理结果不得报告 applied；只在拿锁后执行模型与写入。沿用同一张表和现有命令，不增加失败者模式、模型重试或逐条过滤。目标是发布锁修复并单次重跑明确的六位提问人，自动生成保持关闭。本机定向回归20项、临时隔离原生PostgreSQL争锁与异常释放2项、Server tsc --noEmit通过。修复前同组回归7项失败，修复后通过；原生测试集群已停止。过程日志仅存开发机忽略目录 .local/dev-evidence/ten-183/lock-wait-fix/。尚未调用模型；实际发布 SHA 和六人当前记录读回待补。

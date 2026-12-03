@@ -5,6 +5,14 @@ import { buildRequesterProfileExport } from "./export-requester-profiles.js";
 import { fingerprint } from "../application/services/requester-profile-analysis.js";
 import { requesterProfileDatabaseUri, requesterProfileSshConfig, assertLocalSnapshotDatabase, refreshRequesterProfilesCli } from "./refresh-requester-profiles.js";
 
+const cliMocks = vi.hoisted(() => ({ refresh: vi.fn(), lock: vi.fn(), saveSuccess: vi.fn(), destroy: vi.fn(), close: vi.fn(), ensureSchema: vi.fn() }));
+vi.mock("../application/services/requester-profile-refresh.factory.js", () => ({ createRequesterProfileRuntime: () => ({ refresh: cliMocks.refresh }), withRequesterProfileLock: cliMocks.lock }));
+vi.mock("../adapters/postgres/database.js", async importOriginal => ({ ...await importOriginal<typeof import("../adapters/postgres/database.js")>(), createPostgresDatabase: () => ({ destroy: cliMocks.destroy }), getDefaultPostgresUri: () => "postgresql://synthetic@localhost/validation", ensureRequesterProfileSchema: cliMocks.ensureSchema }));
+vi.mock("../adapters/postgres/ssh-tunnel.js", async importOriginal => ({ ...await importOriginal<typeof import("../adapters/postgres/ssh-tunnel.js")>(), preparePostgresConnection: async () => ({ postgresUri: "postgresql://synthetic@localhost/validation", close: cliMocks.close }) }));
+vi.mock("../adapters/postgres/requester-profile-store.js", () => ({ PostgresRequesterProfileStore: vi.fn(function () { return { saveSuccess: cliMocks.saveSuccess }; }) }));
+
+beforeEach(() => { vi.clearAllMocks(); cliMocks.refresh.mockReset(); cliMocks.lock.mockReset(); });
+
 it("uses only the explicitly supplied database configuration and never falls back to a default", () => {
   const fallback = "postgresql://synthetic@default.invalid/production";
   expect(requesterProfileDatabaseUri({ DATABASE_URL: "postgresql://synthetic@localhost/validation" }, fallback)).toBe("postgresql://synthetic@localhost/validation");
@@ -98,4 +106,38 @@ it("breaks offline ticket-count ties by identity and permits Top49 with fewer av
   await expect(refreshRequesterProfilesCli([...tieArgs, "--top", "1"])).resolves.toMatchObject({ status: "validated", selected: 1, modelCalls: 0, written: 0 });
   const args = await checkedImportFixture();
   await expect(refreshRequesterProfilesCli([...args, "--top", "49"])).resolves.toMatchObject({ status: "validated", selected: 4, modelCalls: 0, written: 0 });
+});
+
+it("requests waiting for normal manual refresh and reports actual counters", async () => {
+  const args = await checkedImportFixture();
+  const counts = { selected: 1, succeeded: 1, unchanged: 0, failed: 0, skipped: 0, planned: 0 };
+  cliMocks.refresh.mockResolvedValueOnce(counts);
+  await expect(refreshRequesterProfilesCli(["--config", args[3], "--requester-id", "ou_a", "--apply"])).resolves.toEqual({ status: "applied", ...counts });
+  expect(cliMocks.refresh).toHaveBeenLastCalledWith(expect.objectContaining({ requesterId: "ou_a", apply: true }), expect.objectContaining({ mode: "wait", onWait: expect.any(Function) }));
+});
+
+it("never reports a missing normal result as applied or planned", async () => {
+  const args = await checkedImportFixture();
+  cliMocks.refresh.mockResolvedValue(undefined);
+  for (const apply of [[], ["--apply"]]) {
+    await expect(refreshRequesterProfilesCli(["--config", args[3], "--requester-id", "ou_a", ...apply])).resolves.toMatchObject({ status: "locked" });
+  }
+});
+
+it("requests waiting for checked import and reports a missing result as locked", async () => {
+  const args = await checkedImportFixture();
+  cliMocks.lock.mockResolvedValueOnce(undefined);
+  await expect(refreshRequesterProfilesCli([...args, "--top", "1", "--apply"])).resolves.toMatchObject({ status: "locked", written: 0, modelCalls: 0 });
+  expect(cliMocks.lock).toHaveBeenLastCalledWith("postgresql://synthetic@localhost/validation", "synthetic", expect.any(Function), expect.objectContaining({ mode: "wait", onWait: expect.any(Function) }));
+});
+
+it("writes the manual wait notice to stderr without polluting stdout", async () => {
+  const args = await checkedImportFixture();
+  const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+  const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  onTestFinished(() => { stdout.mockRestore(); stderr.mockRestore(); });
+  cliMocks.refresh.mockImplementationOnce(async (_options, lockOptions) => { lockOptions.onWait(); return { selected: 1, planned: 1, failed: 0 }; });
+  await refreshRequesterProfilesCli(["--config", args[3], "--requester-id", "ou_a"]);
+  expect(stdout).not.toHaveBeenCalled();
+  expect(stderr).toHaveBeenCalledExactlyOnceWith(JSON.stringify({ status: "waiting", stage: "server.requester_profile.lock_wait" }) + "\n");
 });
