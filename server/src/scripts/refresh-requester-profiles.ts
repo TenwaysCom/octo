@@ -2,7 +2,7 @@ import "dotenv/config";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseArgs } from "node:util";
+import { parseArgs, stripVTControlCharacters } from "node:util";
 import { parse as parseEnvironment } from "dotenv";
 import { z } from "zod";
 import { createPostgresDatabase, getDefaultPostgresUri, ensureRequesterProfileSchema } from "../adapters/postgres/database.js";
@@ -10,7 +10,7 @@ import { PostgresRequesterProfileStore } from "../adapters/postgres/requester-pr
 import { preparePostgresConnection, readDatabaseSshConfig } from "../adapters/postgres/ssh-tunnel.js";
 import { DEFAULT_PLATFORM_SYNC_CONFIG_PATH, readPlatformSyncConfig } from "../config/platform-sync-config.js";
 import { requesterProfileDiagnostic } from "../domain/requester-profile-error.js";
-import { buildCurrentRequesterProfile, requesterProfileThreadFingerprint, semanticSnapshotFingerprint } from "../application/services/requester-profile-refresh.js";
+import { buildCurrentRequesterProfile, requesterProfileThreadFingerprint, semanticSnapshotFingerprint, type RequesterProfileRefreshOutcome, type RequesterProfileRefreshProgress } from "../application/services/requester-profile-refresh.js";
 import { createRequesterProfileRuntime, withRequesterProfileLock } from "../application/services/requester-profile-refresh.factory.js";
 import { requesterProfileTopSchema, REQUESTER_PROFILE_DEFAULT_MODE, requesterProfileAnalysisModeSchema } from "../domain/requester-profile.js";
 import { validateBundle, prepareRequesterProfileSubject } from "../application/services/requester-profile-analysis.js";
@@ -36,6 +36,18 @@ export function assertLocalSnapshotDatabase(uri: string, explicitEnvironment: bo
   if (!explicitEnvironment || sshEnabled || !local) throw Object.assign(new Error("PROFILE_SNAPSHOT_LOCAL_ONLY"), { code: "PROFILE_SNAPSHOT_LOCAL_ONLY" });
 }
 
+function writeRequesterProfileProgress(progress: RequesterProfileRefreshProgress): void {
+  const clean = (value: string) => stripVTControlCharacters(value).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").replace(/\s+/g, " ").trim();
+  const requesterId = clean(progress.requesterId) || "未知ID";
+  const name = clean(progress.requesterName);
+  const requester = name && name !== requesterId ? `${name} (${requesterId})` : requesterId;
+  const prefix = `[${progress.index}/${progress.total}]`;
+  const outcomes: Record<RequesterProfileRefreshOutcome, string> = { succeeded: "已生成并保存", unchanged: "复用已有画像", partial: "部分完成", failed: "失败", skipped: "已跳过", planned: "已计划", validated: "校验通过" };
+  try {
+    process.stderr.write(progress.kind === "start" ? `${prefix} 开始 ${requester}\n` : `${prefix} 结束 ${requester} · ${outcomes[progress.outcome]} · ${(progress.durationMs / 1000).toFixed(1)}秒\n`);
+  } catch { /* Terminal output must not change refresh results. */ }
+}
+
 export async function refreshRequesterProfilesCli(argv = process.argv.slice(2)) {
   const { values } = parseArgs({ args: argv, strict: true, options: {
     config: { type: "string" }, "database-env-file": { type: "string" }, "requester-id": { type: "string" }, top: { type: "string" },
@@ -50,6 +62,7 @@ export async function refreshRequesterProfilesCli(argv = process.argv.slice(2)) 
   const parsedTop = values.top === undefined ? undefined : requesterProfileTopSchema.safeParse(Number(values.top));
   if (values.top !== undefined && (!/^\d+$/.test(values.top) || !parsedTop?.success)) throw Object.assign(new Error("PROFILE_TOP_INVALID"), { code: "PROFILE_TOP_INVALID" });
   const top = parsedTop?.success ? parsedTop.data : undefined;
+  const onProgress = top === undefined ? undefined : writeRequesterProfileProgress;
   const config = await readPlatformSyncConfig(values.config ?? DEFAULT_PLATFORM_SYNC_CONFIG_PATH);
   const task = config.scheduler.tasks.requesterProfiles;
   if (!task) throw Object.assign(new Error("PROFILE_NOT_CONFIGURED"), { code: "PROFILE_NOT_CONFIGURED" });
@@ -68,7 +81,20 @@ export async function refreshRequesterProfilesCli(argv = process.argv.slice(2)) 
       .slice(0, top);
     if (!selected.length) throw Object.assign(new Error("PROFILE_SUBJECT_NOT_FOUND"), { code: "PROFILE_SUBJECT_NOT_FOUND" });
     const snapshotTickets = z.object({ tickets: z.array(ticketSchema) }).parse(snapshot).tickets;
-    imported = selected.map(fullSubject => ({ fullSubject, snapshotTickets, value: buildCurrentRequesterProfile({ scope, sourceRaw, snapshot, analysis, subjectKey: fullSubject.input.subjectKey, target, mode }) }));
+    imported = selected.map((fullSubject, index) => {
+      const requesterId = fullSubject.identity?.userId ?? fullSubject.input.subjectKey;
+      const progressSubject = { index: index + 1, total: selected.length, requesterId, requesterName: requesterId };
+      const startedAt = performance.now();
+      let outcome: RequesterProfileRefreshOutcome = "failed";
+      if (!values.apply) onProgress?.({ ...progressSubject, kind: "start" });
+      try {
+        const value = buildCurrentRequesterProfile({ scope, sourceRaw, snapshot, analysis, subjectKey: fullSubject.input.subjectKey, target, mode });
+        outcome = "validated";
+        return { fullSubject, snapshotTickets, value };
+      } finally {
+        if (!values.apply) onProgress?.({ ...progressSubject, kind: "end", outcome, durationMs: Math.max(0, performance.now() - startedAt) });
+      }
+    });
     if (!values.apply) return { status: "validated", selected: imported.length, target, modelCalls: 0, written: 0 };
   }
   const environment = values["database-env-file"] ? parseEnvironment(await readFile(values["database-env-file"], "utf8")) : undefined;
@@ -86,45 +112,54 @@ export async function refreshRequesterProfilesCli(argv = process.argv.slice(2)) 
       const written = await withRequesterProfileLock(connection.postgresUri, scope.scopeKey, async () => {
         const counts = { written: 0, partial: 0, acceptedClaims: 0, rejectedClaims: 0 };
         const claimErrors: Array<{ requesterId: string; claimId: string; stage: string; errorCode: string }> = [];
-        for (const importedProfile of imported ?? []) {
+        for (const [index, importedProfile] of (imported ?? []).entries()) {
           const { value } = importedProfile;
-          let fullSubject = importedProfile.fullSubject;
-          if (target === "source") {
-            const fresh = await runtime.readSnapshot(value.requesterId);
-            const subject = fresh.bundle.subjects.find(item => item.identity?.userId === value.requesterId);
-            if (!subject || semanticSnapshotFingerprint(prepareRequesterProfileSubject(subject, fresh.bundle.source, mode)) !== value.inputFingerprint) throw Object.assign(new Error("PROFILE_SOURCE_CHANGED"), { code: "PROFILE_SOURCE_CHANGED" });
-            fullSubject = subject;
+          const progressSubject = { index: index + 1, total: imported?.length ?? 0, requesterId: value.requesterId, requesterName: value.requesterId };
+          const startedAt = performance.now();
+          let outcome: RequesterProfileRefreshOutcome = "failed";
+          onProgress?.({ ...progressSubject, kind: "start" });
+          try {
+            let fullSubject = importedProfile.fullSubject;
+            if (target === "source") {
+              const fresh = await runtime.readSnapshot(value.requesterId);
+              const subject = fresh.bundle.subjects.find(item => item.identity?.userId === value.requesterId);
+              if (!subject || semanticSnapshotFingerprint(prepareRequesterProfileSubject(subject, fresh.bundle.source, mode)) !== value.inputFingerprint) throw Object.assign(new Error("PROFILE_SOURCE_CHANGED"), { code: "PROFILE_SOURCE_CHANGED" });
+              fullSubject = subject;
+            }
+            const allRejected = value.result.claims.length === 0 && value.result.failedClaims.length > 0;
+            if (allRejected) {
+              const oldSources = await store.getSourceManifest(value.scopeKey, value.requesterId);
+              const indexes = new Map(z.array(z.object({ ref: ticketRefSchema, sourceFingerprint: z.string().optional() }).passthrough()).parse(fullSubject.ticketIndex ?? []).map(index => [ticketKey(index.ref), index]));
+              const snapshotTickets = new Map(importedProfile.snapshotTickets
+                .filter(ticket => ticket.baseId === value.sourceScope.baseId && ticket.tableId === value.sourceScope.tableId && ticket.requesterPeople?.some(person => person.userId === value.requesterId))
+                .map(ticket => [ticketKey(ticket), ticket]));
+              const changed = oldSources?.some(old => {
+                const key = ticketKey(old.ref), index = indexes.get(key), ticket = snapshotTickets.get(key);
+                const fingerprint = target === "source" ? index?.sourceFingerprint : ticket ? requesterProfileTicketFingerprint(ticket) : undefined;
+                return fingerprint !== old.fingerprint || old.threadVersion !== undefined && (!index || requesterProfileThreadFingerprint(index) !== old.threadVersion);
+              });
+              if (changed) await store.invalidate({ scopeKey: value.scopeKey, requesterId: value.requesterId, sourceScope: value.sourceScope, attemptedAt: value.attemptedAt, errorCode: "PROFILE_SOURCE_CHANGED" });
+            }
+            const saved = allRejected
+              ? await store.saveRejectedClaims({ scopeKey: value.scopeKey, requesterId: value.requesterId, sourceScope: value.sourceScope, attemptedAt: value.attemptedAt, failedClaims: value.result.failedClaims })
+              : await store.saveSuccess(value);
+            if (!saved) { outcome = "skipped"; continue; }
+            counts.written++;
+            counts.acceptedClaims += value.result.claims.length;
+            counts.rejectedClaims += value.result.failedClaims.length;
+            if (value.result.failedClaims.length) counts.partial++;
+            outcome = value.result.failedClaims.length ? "partial" : "succeeded";
+            for (const claim of value.result.failedClaims) for (const diagnostic of claim.errors) claimErrors.push({ requesterId: value.requesterId, claimId: claim.id, stage: diagnostic.stage, errorCode: diagnostic.errorCode });
+          } finally {
+            onProgress?.({ ...progressSubject, kind: "end", outcome, durationMs: Math.max(0, performance.now() - startedAt) });
           }
-          const allRejected = value.result.claims.length === 0 && value.result.failedClaims.length > 0;
-          if (allRejected) {
-            const oldSources = await store.getSourceManifest(value.scopeKey, value.requesterId);
-            const indexes = new Map(z.array(z.object({ ref: ticketRefSchema, sourceFingerprint: z.string().optional() }).passthrough()).parse(fullSubject.ticketIndex ?? []).map(index => [ticketKey(index.ref), index]));
-            const snapshotTickets = new Map(importedProfile.snapshotTickets
-              .filter(ticket => ticket.baseId === value.sourceScope.baseId && ticket.tableId === value.sourceScope.tableId && ticket.requesterPeople?.some(person => person.userId === value.requesterId))
-              .map(ticket => [ticketKey(ticket), ticket]));
-            const changed = oldSources?.some(old => {
-              const key = ticketKey(old.ref), index = indexes.get(key), ticket = snapshotTickets.get(key);
-              const fingerprint = target === "source" ? index?.sourceFingerprint : ticket ? requesterProfileTicketFingerprint(ticket) : undefined;
-              return fingerprint !== old.fingerprint || old.threadVersion !== undefined && (!index || requesterProfileThreadFingerprint(index) !== old.threadVersion);
-            });
-            if (changed) await store.invalidate({ scopeKey: value.scopeKey, requesterId: value.requesterId, sourceScope: value.sourceScope, attemptedAt: value.attemptedAt, errorCode: "PROFILE_SOURCE_CHANGED" });
-          }
-          const saved = allRejected
-            ? await store.saveRejectedClaims({ scopeKey: value.scopeKey, requesterId: value.requesterId, sourceScope: value.sourceScope, attemptedAt: value.attemptedAt, failedClaims: value.result.failedClaims })
-            : await store.saveSuccess(value);
-          if (!saved) continue;
-          counts.written++;
-          counts.acceptedClaims += value.result.claims.length;
-          counts.rejectedClaims += value.result.failedClaims.length;
-          if (value.result.failedClaims.length) counts.partial++;
-          for (const claim of value.result.failedClaims) for (const diagnostic of claim.errors) claimErrors.push({ requesterId: value.requesterId, claimId: claim.id, stage: diagnostic.stage, errorCode: diagnostic.errorCode });
         }
         return { ...counts, claimErrors };
       }, lockOptions);
       return { status: written === undefined ? "locked" : "applied", target, selected: imported.length, ...(written ?? { written: 0, partial: 0, acceptedClaims: 0, rejectedClaims: 0, claimErrors: [] }), modelCalls: 0 };
     }
     const runtime = createRequesterProfileRuntime({ db, connectionString: connection.postgresUri, scope });
-    const counts = await runtime.refresh({ requesterId: values["requester-id"], top, apply: values.apply, model: values.model, mode }, lockOptions);
+    const counts = await runtime.refresh({ requesterId: values["requester-id"], top, apply: values.apply, model: values.model, mode, ...(onProgress ? { onProgress } : {}) }, lockOptions);
     if (counts === undefined) return { status: "locked" };
     return { status: values.apply ? counts.failed ? "incomplete" : "applied" : "planned", ...counts };
   } finally { await db.destroy(); await connection.close(); }

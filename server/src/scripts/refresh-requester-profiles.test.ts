@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildRequesterProfileExport } from "./export-requester-profiles.js";
 import { fingerprint } from "../application/services/requester-profile-analysis.js";
-import { requesterProfileThreadFingerprint } from "../application/services/requester-profile-refresh.js";
+import { requesterProfileThreadFingerprint, type RefreshRequesterProfileOptions } from "../application/services/requester-profile-refresh.js";
 import { requesterProfileDatabaseUri, requesterProfileSshConfig, assertLocalSnapshotDatabase, refreshRequesterProfilesCli } from "./refresh-requester-profiles.js";
 
 const cliMocks = vi.hoisted(() => ({ refresh: vi.fn(), readSnapshot: vi.fn(), lock: vi.fn(), getSourceManifest: vi.fn(), invalidate: vi.fn(), saveSuccess: vi.fn(), saveRejectedClaims: vi.fn(), destroy: vi.fn(), close: vi.fn(), ensureSchema: vi.fn() }));
@@ -242,4 +242,85 @@ it("leaves newer stored state untouched when stale invalidation and quarantine w
   expect(cliMocks.invalidate).toHaveBeenCalledOnce();
   expect(cliMocks.saveRejectedClaims).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ requesterId: "ou_b", attemptedAt: cliMocks.invalidate.mock.calls[0][0].attemptedAt }));
   expect(cliMocks.saveSuccess).not.toHaveBeenCalled();
+});
+
+
+it.each([false, true])("prints named Top progress on stderr for online apply=%s while keeping the result JSON clean", async apply => {
+  const args = await checkedImportFixture();
+  const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+  const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  onTestFinished(() => { stdout.mockRestore(); stderr.mockRestore(); });
+  const counts = { selected: 2, succeeded: apply ? 1 : 0, unchanged: 0, failed: 0, skipped: 0, planned: apply ? 0 : 2, errors: [] };
+  cliMocks.refresh.mockImplementationOnce(async (options: RefreshRequesterProfileOptions) => {
+    expect(options.onProgress).toBeTypeOf("function");
+    const first = { index: 1, total: 2, requesterId: "ou_a", requesterName: "Jack\r\n\u001b[31mZhang\u001b[0m" };
+    options.onProgress?.({ ...first, kind: "start" });
+    options.onProgress?.({ ...first, kind: "end", outcome: apply ? "unchanged" : "planned", durationMs: 400 });
+    const second = { index: 2, total: 2, requesterId: "ou_\r\n\u001b[32mb\u001b[0m", requesterName: "" };
+    options.onProgress?.({ ...second, kind: "start" });
+    options.onProgress?.({ ...second, kind: "end", outcome: apply ? "succeeded" : "planned", durationMs: 1200 });
+    return counts;
+  });
+  const result = await refreshRequesterProfilesCli(["--config", args[3], "--top", "2", ...(apply ? ["--model", "--apply"] : [])]);
+  expect(result).toEqual({ status: apply ? "applied" : "planned", ...counts });
+  expect(stdout).not.toHaveBeenCalled();
+  expect(stderr.mock.calls.map(([text]) => text)).toEqual([
+    "[1/2] 开始 Jack Zhang (ou_a)\n",
+    `[1/2] 结束 Jack Zhang (ou_a) · ${apply ? "复用已有画像" : "已计划"} · 0.4秒\n`,
+    "[2/2] 开始 ou_ b\n",
+    `[2/2] 结束 ou_ b · ${apply ? "已生成并保存" : "已计划"} · 1.2秒\n`,
+  ]);
+  expect(JSON.stringify(result)).not.toMatch(/Jack|Zhang/);
+});
+
+it("does not attach per requester progress to single requester refreshes", async () => {
+  const args = await checkedImportFixture();
+  const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  onTestFinished(() => stderr.mockRestore());
+  cliMocks.refresh.mockResolvedValueOnce({ selected: 1, planned: 1, failed: 0 });
+  await refreshRequesterProfilesCli(["--config", args[3], "--requester-id", "ou_a"]);
+  expect(cliMocks.refresh.mock.calls[0][0]).not.toHaveProperty("onProgress");
+  expect(stderr).not.toHaveBeenCalled();
+});
+
+it("keeps the Top business result when the terminal rejects progress writes", async () => {
+  const args = await checkedImportFixture();
+  const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => { throw new Error("terminal unavailable"); });
+  onTestFinished(() => stderr.mockRestore());
+  const counts = { selected: 1, planned: 1, failed: 0 };
+  cliMocks.refresh.mockImplementationOnce(async (options: RefreshRequesterProfileOptions) => {
+    options.onProgress?.({ kind: "start", index: 1, total: 1, requesterId: "ou_a", requesterName: "Jack Zhang" });
+    options.onProgress?.({ kind: "end", index: 1, total: 1, requesterId: "ou_a", requesterName: "Jack Zhang", outcome: "planned", durationMs: 1 });
+    return counts;
+  });
+  await expect(refreshRequesterProfilesCli(["--config", args[3], "--top", "1"])).resolves.toEqual({ status: "planned", ...counts });
+});
+
+it("pairs offline Top validation progress with an ID fallback", async () => {
+  const args = await checkedImportFixture();
+  const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+  const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  onTestFinished(() => { stdout.mockRestore(); stderr.mockRestore(); });
+  await expect(refreshRequesterProfilesCli([...args, "--top", "1"])).resolves.toMatchObject({ status: "validated", selected: 1, written: 0 });
+  expect(stderr).toHaveBeenCalledTimes(2);
+  expect(stderr.mock.calls[0][0]).toBe("[1/1] 开始 ou_b\n");
+  expect(stderr.mock.calls[1][0]).toMatch(/^\[1\/1\] 结束 ou_b · 校验通过 · \d+\.\d秒\n$/);
+  expect(stdout).not.toHaveBeenCalled();
+});
+
+it.each(["saved", "skipped", "failed"])("pairs offline Top import progress for %s writes", async outcome => {
+  const args = await checkedImportFixture();
+  const bundle = JSON.parse(await readFile(args[5], "utf8"));
+  const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  onTestFinished(() => stderr.mockRestore());
+  cliMocks.readSnapshot.mockResolvedValueOnce({ bundle });
+  cliMocks.lock.mockImplementationOnce(async (_uri, _scope, run) => run());
+  if (outcome === "failed") cliMocks.saveSuccess.mockRejectedValueOnce(new Error("database unavailable"));
+  else cliMocks.saveSuccess.mockResolvedValueOnce(outcome === "saved");
+  const result = refreshRequesterProfilesCli([...args, "--top", "1", "--apply"]);
+  if (outcome === "failed") await expect(result).rejects.toThrow("database unavailable");
+  else await expect(result).resolves.toMatchObject({ status: "applied", written: outcome === "saved" ? 1 : 0 });
+  expect(stderr).toHaveBeenCalledTimes(2);
+  expect(stderr.mock.calls[0][0]).toBe("[1/1] 开始 ou_b\n");
+  expect(stderr.mock.calls[1][0]).toContain(outcome === "saved" ? "已生成并保存" : outcome === "skipped" ? "已跳过" : "失败");
 });

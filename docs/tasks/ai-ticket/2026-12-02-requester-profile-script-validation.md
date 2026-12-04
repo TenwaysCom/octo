@@ -2,9 +2,9 @@
 title: "TEN-183：当前提问人画像存储、API 与月度刷新"
 module: ai-ticket
 status: in_progress
-requirement_version: 8
+requirement_version: 9
 created_on: 2026-12-02
-updated_on: 2026-12-03
+updated_on: 2026-12-04
 closed_on: null
 owner: TBD
 related:
@@ -44,6 +44,8 @@ v8受影响项已用最终候选的本地合成测试重新验证；真实模型
 - [x] AC16 全部特点失败时，原子更新数据库当前行的failedClaims及最近失败状态，保留有效结论、依据、覆盖、来源、指纹和生成元数据；无有效旧结果时仅诊断行且GET/list隐藏，来源已失效的旧结果不得恢复，较旧写入及私有材料更新受保护。
 - [x] AC17 普通手工重跑部分结果绕过当前结果复用和部分缓存，incremental仍一次生成；完整有效结果继续复用。月度部分保存含全失败也记当月完成，不产生本月重复生成循环。
 - [x] AC18 CLI区分partial与fatal failed，统计实际已保存的acceptedClaims/rejectedClaims；errors仅整次失败，claimErrors仅含requesterId/claimId/stage/errorCode，日志无原始特点。已保存partial返回applied/退出0，整次失败仍incomplete/退出1。
+
+- [x] AC19 v9候选复核：既有Top模式逐人向stderr显示真实姓名及开始/结束，结束含成功/复用/部分成功/失败等状态及耗时；姓名缺失回退原始ID，控制字符不破坏终端行。新增姓名映射仅供本次CLI进度使用，不参与模型、指纹、画像、导出产物或共享日志。stdout最终JSON、选人、复用、数据库及模型行为保持。
 
 ## 背景与范围
 
@@ -297,3 +299,11 @@ PR #202已合并，候选907d00c2df500f26c011d9af21edef7f44540b5f与最终04f23a
 旧a00acd2运行包和dist保留用于代码回退，Guide5f82c9658aaacc8a615c3f5f56cb46b2263072a2、包0.12.2、Node26.8.1保持；产生failedClaims新数据后回退需兼容读取或明确转换，代码回退不恢复数据。画像配置仍enabled=false、mode=incremental，测试环境未更新。DSH无改动，本次未触发任何真实画像重跑或模型调用；下次用户手工执行时按新隔离规则保存，模型语义与实际业务验收仍待手工确认，TEN-183/#196保持In Progress。
 
 安全证据仅开发机忽略目录.local/dev-evidence/ten-183/partial-claims/，正式事务及回退/tmp/octo-ten183-partial-release/。此后提交仅补交付记录，不代表部署新的运行代码。
+
+
+## 2026-12-04 v9 Top模式逐人进度提示
+
+用户要求refresh-requester-profiles.js在Top模式显示每位提问人的名字、开始及结束。原来只有最终JSON和等待锁提示，新增stderr逐人进度；最终stdout JSON保持。实际姓名从现有原始人员数据按来源范围与ID精确关联，仅供本次CLI显示；脱敏输入与已存画像不改变，无新增查询或模型调用。覆盖计划、生成成功、复用、部分成功、失败及跳过的成对提示，结束附耗时。AC19重新验收中，本节为本地开发状态，尚未提交或发布。
+
+
+v9候选综合验证：14个相关文件212项通过，含90项本轮涉及的定向测试；tsc --noEmit与git diff --check通过，独立review通过。新增姓名observer的默认产物逐字段一致；逐人复用/部分/失败/计划/跳过及原始fatal中止都覆盖，stdout与单人模式保持，stderr控制字符处理通过。无真实模型、业务库或画像重跑。本节为提交前候选结果，后续隔离构建及实际部署单独记录。

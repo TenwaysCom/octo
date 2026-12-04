@@ -8,12 +8,13 @@ import { buildRequesterProfileExport } from "../../scripts/export-requester-prof
 import type { SaveRequesterProfile, SaveRejectedRequesterProfile } from "../../adapters/postgres/requester-profile-store.js";
 import { requesterProfileCurrentSchema, type RequesterProfileLastUpdate } from "../../domain/requester-profile.js";
 import { extractProfile, profileFingerprint } from "../../domain/user-profile-extractor.js";
-import { buildCurrentRequesterProfile, refreshRequesterProfiles, requesterProfileLimitations, semanticSnapshotFingerprint } from "./requester-profile-refresh.js";
+import { buildCurrentRequesterProfile, refreshRequesterProfiles, requesterProfileLimitations, semanticSnapshotFingerprint, type RequesterProfileRefreshProgress } from "./requester-profile-refresh.js";
 import { validateBundle, type AnalysisRuntime } from "./requester-profile-analysis.js";
 
 const scope = { scopeKey: "synthetic-app-tenant", baseId: "base", tableId: "table" };
 const now = () => new Date("2026-12-02T10:00:00Z");
-function snapshot(ids = ["ou_a", "ou_b"], titleSuffix = "") {
+function snapshot(ids = ["ou_a", "ou_b"], titleSuffix = "", includeRequesterNames = false) {
+  const requesterNames = new Map<string, string>();
   const rows = ids.map((id, index) => ({ base_id: scope.baseId, table_id: scope.tableId, record_id: "record-" + id,
     title: "Synthetic ticket " + id + titleSuffix, fields_json: { requester: [{ id, name: "Person " + id }], responsible: [{ id: "ou_b", name: "Person ou_b" }] },
     synced_at: "2026-12-01T00:00:00Z", source_updated_at: "2026-11-30T00:00:00Z", created_time: "2026-11-20T00:00:00Z", stale: false,
@@ -22,9 +23,9 @@ function snapshot(ids = ["ou_a", "ou_b"], titleSuffix = "") {
     snapshot_version: 1, thread_id: "thread-" + id, history_complete: true, dirty: false,
   }));
   const value = buildRequesterProfileExport({ groups: ids.map(id => ({ base_id: scope.baseId, table_id: scope.tableId, person_id: id, tickets: 1 })), rows,
-    observedAt: "2026-12-01T00:00:00Z", adapters: { requesterFields: ["requester"], responsibleFields: ["responsible"], project: (_, createdAt) => ({ createdAt }), redact: value => value, shadow: () => undefined,
+    observedAt: "2026-12-01T00:00:00Z", ...(includeRequesterNames ? { onRequesterName: (identity: { requesterId: string }, name: string) => requesterNames.set(identity.requesterId, name) } : {}), adapters: { requesterFields: ["requester"], responsibleFields: ["responsible"], project: (_, createdAt) => ({ createdAt }), redact: value => value, shadow: () => undefined,
       prepare: messages => messages.map(message => ({ messageId: message.messageId, text: message.content ?? "", createdAt: message.createdAt })) } });
-  return { bundle: validateBundle(value.bundle), snapshot: value.snapshot };
+  return { bundle: validateBundle(value.bundle), snapshot: value.snapshot, ...(includeRequesterNames ? { requesterNames } : {}) };
 }
 function store() {
   const rejected = new Map<string, SaveRejectedRequesterProfile>();
@@ -431,4 +432,93 @@ it("retains the rejected chunk call privately when full-mode final generation su
   expect(call).toHaveBeenCalledTimes(2);
   expect(f.deps.store.values.get("ou_a")?.result.failedClaims[0]?.id).toBe("chunk-1:C2");
   expect(JSON.parse(await readFile(failurePath(f.failureDir), "utf8"))).toMatchObject({ modelCall: { prompt: call.mock.calls[0][0].prompt, response: { content } } });
+});
+
+
+it("pairs named start/end progress with elapsed time for success, reuse, partial output and provider failure", async () => {
+  const f = await fixture();
+  await refreshRequesterProfiles(f.deps, { requesterId: "ou_b", apply: true, model: true });
+  const ids = ["ou_a", "ou_b", "ou_c", "ou_d"];
+  f.deps.readSnapshot = async (id?: string) => snapshot(id ? [id] : ids, "", true);
+  const complete = f.deps.runtime.client.createJsonCompletion;
+  let attempts = 0;
+  const prompts: string[] = [];
+  f.deps.runtime.client.createJsonCompletion = request => {
+    prompts.push(request.prompt);
+    const attempt = attempts++;
+    if (attempt === 1) return Promise.resolve({ model: "synthetic-model", content: JSON.stringify({ claims: [syntheticClaim(), syntheticClaim({ summary: 17 })] }) });
+    if (attempt === 2) throw Object.assign(new Error("private model text"), { code: "ZCODE_TIMEOUT" });
+    return complete(request);
+  };
+  const events: RequesterProfileRefreshProgress[] = [];
+  let elapsed = 0;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => elapsed += 400);
+  const errorLog = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+  onTestFinished(() => { clock.mockRestore(); errorLog.mockRestore(); });
+  const result = await refreshRequesterProfiles(f.deps, { top: 4, model: true, apply: true, onProgress: event => events.push(event) });
+  expect(result).toMatchObject({ selected: 4, succeeded: 1, unchanged: 1, partial: 1, failed: 1, acceptedClaims: 2, rejectedClaims: 1 });
+  expect(events).toEqual(ids.flatMap((requesterId, index) => [
+    { kind: "start", index: index + 1, total: 4, requesterId, requesterName: "Person " + requesterId },
+    { kind: "end", index: index + 1, total: 4, requesterId, requesterName: "Person " + requesterId, outcome: ["succeeded", "unchanged", "partial", "failed"][index], durationMs: 400 },
+  ]));
+  expect(attempts).toBe(3);
+  expect(JSON.stringify(prompts)).not.toContain("Person ou_");
+  expect(JSON.stringify(result)).not.toContain("Person ou_");
+  expect(JSON.stringify(errorLog.mock.calls)).not.toContain("Person ou_");
+});
+
+it("pairs planned jobs with requester ID fallback and ignores failing progress consumers", async () => {
+  const f = await fixture();
+  const onProgress = vi.fn(() => { throw new Error("terminal unavailable"); });
+  const result = await refreshRequesterProfiles(f.deps, { top: 2, onProgress });
+  expect(result).toMatchObject({ selected: 2, planned: 2, failed: 0 });
+  expect(onProgress.mock.calls).toEqual(["ou_a", "ou_b"].flatMap((requesterId, index) => [
+    [{ kind: "start", index: index + 1, total: 2, requesterId, requesterName: requesterId }],
+    [{ kind: "end", index: index + 1, total: 2, requesterId, requesterName: requesterId, outcome: "planned", durationMs: expect.any(Number) }],
+  ]));
+  expect(f.calls()).toBe(0);
+  expect(f.deps.store.values.size).toBe(0);
+});
+
+it("keeps successful writes and original fatal save errors when progress output fails", async () => {
+  const f = await fixture();
+  const onProgress = vi.fn(() => { throw new Error("terminal unavailable"); });
+  await expect(refreshRequesterProfiles(f.deps, { requesterId: "ou_a", model: true, apply: true, onProgress })).resolves.toMatchObject({ succeeded: 1, failed: 0 });
+  expect(f.deps.store.values.has("ou_a")).toBe(true);
+  f.deps.runtime.runtimeFingerprint = "force-generation";
+  f.deps.runtime.client.createJsonCompletion = async () => { throw Object.assign(new Error("provider unavailable"), { code: "ZCODE_TIMEOUT" }); };
+  vi.spyOn(f.deps.store, "saveFailure").mockRejectedValueOnce(new Error("database unavailable"));
+  onProgress.mockClear();
+  await expect(refreshRequesterProfiles(f.deps, { requesterId: "ou_a", model: true, apply: true, onProgress })).rejects.toMatchObject({ diagnostic: { errorCode: "PROFILE_FAILURE_SAVE_FAILED" } });
+  expect(onProgress.mock.calls).toEqual([
+    [expect.objectContaining({ kind: "start", requesterId: "ou_a" })],
+    [expect.objectContaining({ kind: "end", requesterId: "ou_a", outcome: "failed", durationMs: expect.any(Number) })],
+  ]);
+});
+
+it("pairs progress for monthly and refused-write skips", async () => {
+  const f = await fixture();
+  const onProgress = vi.fn();
+  const options = { apply: true, model: true, scheduledPeriodStart: "2026-11-30T17:00:00Z" };
+  await refreshRequesterProfiles(f.deps, options);
+  await expect(refreshRequesterProfiles(f.deps, { ...options, onProgress })).resolves.toMatchObject({ skipped: 2 });
+  expect(onProgress.mock.calls.map(([event]) => event.kind === "end" ? event.outcome : event.kind)).toEqual(["start", "skipped", "start", "skipped"]);
+  onProgress.mockClear();
+  vi.spyOn(f.deps.store, "saveSuccess").mockResolvedValueOnce(false);
+  await expect(refreshRequesterProfiles(f.deps, { requesterId: "ou_a", apply: true, model: true, onProgress })).resolves.toMatchObject({ skipped: 1 });
+  expect(onProgress).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "end", outcome: "skipped" }));
+});
+
+
+it("closes progress before propagating an initial requester lookup failure", async () => {
+  const f = await fixture();
+  const failure = new Error("lookup unavailable");
+  vi.spyOn(f.deps.store, "getLatestUpdate").mockRejectedValueOnce(failure);
+  const onProgress = vi.fn();
+  await expect(refreshRequesterProfiles(f.deps, { top: 2, apply: true, model: true, onProgress })).rejects.toBe(failure);
+  expect(onProgress.mock.calls).toEqual([
+    [expect.objectContaining({ kind: "start", index: 1, total: 2, requesterId: "ou_a" })],
+    [expect.objectContaining({ kind: "end", index: 1, total: 2, requesterId: "ou_a", outcome: "failed", durationMs: expect.any(Number) })],
+  ]);
+  expect(f.calls()).toBe(0);
 });

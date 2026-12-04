@@ -9,10 +9,10 @@ import { RequesterProfileFailureFileStore } from "../../adapters/filesystem/requ
 import { PostgresRequesterProfileStore } from "../../adapters/postgres/requester-profile-store.js";
 import { createTicketSummaryJsonCompletionClient, readTicketSummaryProvider } from "../../adapters/ai/ticket-summary-client.js";
 import { extractProfile, profileFingerprint, PROFILE_PROMPT } from "../../domain/user-profile-extractor.js";
-import { REQUESTER_PROFILE_DEFAULT_TOP, REQUESTER_PROFILE_ANALYSIS_POLICY, type RequesterProfileAnalysisMode, requesterProfileTopSchema, requesterProfileScopeSchema, type RequesterProfileScope } from "../../domain/requester-profile.js";
+import { REQUESTER_PROFILE_DEFAULT_TOP, REQUESTER_PROFILE_ANALYSIS_POLICY, requesterProfileTopSchema, requesterProfileScopeSchema, type RequesterProfileScope } from "../../domain/requester-profile.js";
 import { requesterRankingQuery, readRequesterProfileSnapshot, requesterProfileExportAdapters } from "../../scripts/export-requester-profiles.js";
 import { fingerprint, validateBundle, type AnalysisRuntime } from "./requester-profile-analysis.js";
-import { refreshRequesterProfiles, requesterProfileThreadFingerprint, type RequesterProfileSnapshot } from "./requester-profile-refresh.js";
+import { refreshRequesterProfiles, requesterProfileThreadFingerprint, type RequesterProfileSnapshot, type RefreshRequesterProfileOptions } from "./requester-profile-refresh.js";
 import { RequesterProfileWorker } from "./requester-profile-worker.js";
 import type { PlatformSyncConfig } from "../../config/platform-sync-config.js";
 import { logger } from "../../logger.js";
@@ -28,14 +28,15 @@ export function createRequesterProfileAnalysisRuntime(): AnalysisRuntime {
   const configuredModel = process.env.LARK_TICKET_SUMMARY_MODEL?.trim() || process.env.DEEPSEEK_LARK_TICKET_SUMMARY_MODEL?.trim() || null;
   return { provider, configuredModel, runtimeFingerprint: requesterProfileGenerationFingerprint(), client: createTicketSummaryJsonCompletionClient(), extractor: { extractProfile, profileFingerprint } };
 }
-export function requesterProfileSnapshotReader(connectionString: string, scope: RequesterProfileScope, includeMessages = true) {
+export function requesterProfileSnapshotReader(connectionString: string, scope: RequesterProfileScope, includeMessages = true, includeRequesterNames = false) {
   return async (requesterId?: string, top = REQUESTER_PROFILE_DEFAULT_TOP): Promise<RequesterProfileSnapshot> => {
     const limit = requesterProfileTopSchema.parse(top);
     const db = new Client({ connectionString, options: readonlyOptions, connectionTimeoutMillis: 10_000 });
     await db.connect();
     try {
-      const result = await readRequesterProfileSnapshot(db, { scopes: [{ baseId: scope.baseId, tableId: scope.tableId }], selection: requesterId ? { kind: "requester", requesterId } : { kind: "top", limit }, adapters: requesterProfileExportAdapters(), observedAt: new Date().toISOString(), includeMessages });
-      return { bundle: validateBundle(result.bundle), snapshot: result.snapshot };
+      const requesterNames = includeRequesterNames ? new Map<string, string>() : undefined;
+      const result = await readRequesterProfileSnapshot(db, { scopes: [{ baseId: scope.baseId, tableId: scope.tableId }], selection: requesterId ? { kind: "requester", requesterId } : { kind: "top", limit }, adapters: requesterProfileExportAdapters(), observedAt: new Date().toISOString(), includeMessages, ...(requesterNames ? { onRequesterName: (identity, name) => { if (identity.baseId === scope.baseId && identity.tableId === scope.tableId) requesterNames.set(identity.requesterId, name); } } : {}) });
+      return { bundle: validateBundle(result.bundle), snapshot: result.snapshot, ...(requesterNames ? { requesterNames } : {}) };
     } finally { await db.end(); }
   };
 }
@@ -88,12 +89,12 @@ export function createRequesterProfileRuntime(input: { db: Kysely<DatabaseSchema
   return {
     store, readSnapshot,
     maintain: () => withRequesterProfileLock(input.connectionString, scope.scopeKey, () => maintainRequesterProfileSources({ ...input, scope, store })),
-    refresh: async (options: { requesterId?: string; top?: number; apply?: boolean; model?: boolean; scheduledPeriodStart?: string; mode?: RequesterProfileAnalysisMode } = {}, lockOptions: RequesterProfileLockOptions = {}) => {
+    refresh: async (options: RefreshRequesterProfileOptions = {}, lockOptions: RequesterProfileLockOptions = {}) => {
       requesterProfileTopSchema.parse(options.top ?? REQUESTER_PROFILE_DEFAULT_TOP);
       if (options.requesterId !== undefined && options.top !== undefined) throw Object.assign(new Error("PROFILE_SELECTION_REQUIRED"), { code: "PROFILE_SELECTION_REQUIRED" });
       return withRequesterProfileLock(input.connectionString, scope.scopeKey, async () => {
         const outputDir = await mkdtemp(join(tmpdir(), "octo-requester-profile-"));
-        try { return await refreshRequesterProfiles({ scope, store, failureStore, readSnapshot, outputDir, generationFingerprint: requesterProfileGenerationFingerprint(), ...(options.model ? { runtime: createRequesterProfileAnalysisRuntime() } : {}) }, options); }
+        try { return await refreshRequesterProfiles({ scope, store, failureStore, readSnapshot: options.onProgress ? requesterProfileSnapshotReader(input.connectionString, scope, true, true) : readSnapshot, outputDir, generationFingerprint: requesterProfileGenerationFingerprint(), ...(options.model ? { runtime: createRequesterProfileAnalysisRuntime() } : {}) }, options); }
         finally { await rm(outputDir, { recursive: true, force: true }); }
       }, lockOptions);
     },

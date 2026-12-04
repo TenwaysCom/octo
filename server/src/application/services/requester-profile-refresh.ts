@@ -91,7 +91,17 @@ export function buildCurrentRequesterProfile(input: {
   };
 }
 
-export interface RequesterProfileSnapshot { bundle: Bundle; snapshot: unknown }
+export interface RequesterProfileSnapshot { bundle: Bundle; snapshot: unknown; requesterNames?: ReadonlyMap<string, string> }
+export type RequesterProfileRefreshOutcome = "succeeded" | "unchanged" | "partial" | "failed" | "skipped" | "planned" | "validated";
+type RequesterProfileProgressSubject = { index: number; total: number; requesterId: string; requesterName: string };
+export type RequesterProfileRefreshProgress = RequesterProfileProgressSubject & (
+  | { kind: "start" }
+  | { kind: "end"; outcome: RequesterProfileRefreshOutcome; durationMs: number }
+);
+export interface RefreshRequesterProfileOptions {
+  requesterId?: string; top?: number; apply?: boolean; model?: boolean; scheduledPeriodStart?: string; mode?: RequesterProfileAnalysisMode;
+  onProgress?: (progress: RequesterProfileRefreshProgress) => void;
+}
 export interface RefreshRequesterProfileDeps {
   scope: RequesterProfileScope; store: Store;
   readSnapshot(requesterId?: string, top?: number): Promise<RequesterProfileSnapshot>;
@@ -100,9 +110,7 @@ export interface RefreshRequesterProfileDeps {
   now?: () => Date;
 }
 /** No database transaction is held while the model works. Final source checks precede publish. */
-export async function refreshRequesterProfiles(deps: RefreshRequesterProfileDeps, options: {
-  requesterId?: string; top?: number; apply?: boolean; model?: boolean; scheduledPeriodStart?: string; mode?: RequesterProfileAnalysisMode;
-} = {}) {
+export async function refreshRequesterProfiles(deps: RefreshRequesterProfileDeps, options: RefreshRequesterProfileOptions = {}) {
   if (options.requesterId !== undefined && options.top !== undefined) throw Object.assign(new Error("PROFILE_SELECTION_REQUIRED"), { code: "PROFILE_SELECTION_REQUIRED" });
   const mode = requesterProfileAnalysisModeSchema.parse(options.mode ?? REQUESTER_PROFILE_DEFAULT_MODE);
   const requestedTop = requesterProfileTopSchema.parse(options.top ?? REQUESTER_PROFILE_DEFAULT_TOP);
@@ -132,126 +140,138 @@ export async function refreshRequesterProfiles(deps: RefreshRequesterProfileDeps
   const counts = { selected: jobs.length, succeeded: 0, partial: 0, unchanged: 0, failed: 0, skipped: 0, planned: 0, acceptedClaims: 0, rejectedClaims: 0 };
   const errors: Array<{ requesterId: string; stage: RequesterProfileStage; errorCode: string }> = [];
   const claimErrors: Array<{ requesterId: string; claimId: string; stage: RequesterProfileStage; errorCode: string }> = [];
-  for (const job of jobs) {
-    if (!options.apply) { counts.planned++; continue; }
-    if (period && await deps.store.getLastScheduledPeriod(deps.scope.scopeKey, job.requesterId) === period) { counts.skipped++; continue; }
-    const previousUpdate = await deps.store.getLatestUpdate(deps.scope.scopeKey, job.requesterId);
-    if (options.scheduledPeriodStart && previousUpdate && !shouldRefreshRequesterProfile(now(), options.scheduledPeriodStart, previousUpdate)) { counts.skipped++; continue; }
-    const attemptedAt = now().toISOString();
-    const actionRunId = `profile-refresh-${randomUUID()}`;
-    const subjectAlias = fingerprint(job.requesterId).slice(0, 16);
-    let failureStage: RequesterProfileStage = "source_read";
-    let modelCall: RequesterProfileFailure["modelCall"];
-    const common = { scopeKey: deps.scope.scopeKey, requesterId: job.requesterId, sourceScope: { baseId: deps.scope.baseId, tableId: deps.scope.tableId }, attemptedAt };
-    const updateFailureArtifact = async (update: { kind: "save"; diagnostic: RequesterProfileFailure["diagnostic"] } | { kind: "clear" }) => {
-      if (!deps.failureStore) return;
-      try {
-        if (update.kind === "save") await deps.failureStore.save({ ...common, diagnostic: update.diagnostic, ...(modelCall ? { modelCall } : {}) });
-        else await deps.failureStore.clear(common);
-      } catch {
-        logger.warn({ layer: "server", module: "requester-profiles", subjectAlias, actionRunId, stage: "save_failure", errorCode: "PROFILE_FAILURE_SAVE_FAILED", operation: update.kind }, "REQUESTER_PROFILE_FAILURE_ARTIFACT_UNAVAILABLE");
-      }
-    };
+  const reportProgress = (progress: RequesterProfileRefreshProgress) => {
+    try { options.onProgress?.(progress); } catch { /* Progress output must not change refresh results. */ }
+  };
+  for (const [index, job] of jobs.entries()) {
+    const progressSubject = { index: index + 1, total: jobs.length, requesterId: job.requesterId, requesterName: job.source?.requesterNames?.get(job.requesterId)?.trim() || job.requesterId };
+    const startedAt = performance.now();
+    let outcome: RequesterProfileRefreshOutcome = "failed";
+    reportProgress({ ...progressSubject, kind: "start" });
     try {
-      const selected = job.source ?? await deps.readSnapshot(job.requesterId);
-      const bundle = validateBundle(JSON.parse(JSON.stringify(selected.bundle)));
-      const fullSubject = bundle.subjects.find(item => item.identity?.userId === job.requesterId);
-      const identity = fullSubject?.identity;
-      if (!fullSubject || !identity || identity.baseId !== deps.scope.baseId || identity.tableId !== deps.scope.tableId) throw Object.assign(new Error("PROFILE_SOURCE_REVOKED"), { code: "PROFILE_SOURCE_REVOKED" });
-      const previous = await deps.store.getCurrent(deps.scope.scopeKey, identity.userId);
-      const oldSources = await deps.store.getSourceManifest(deps.scope.scopeKey, identity.userId);
-      const currentSources = new Map((fullSubject.ticketIndex ?? []).map(item => {
-        const index = z.object({ ref, sourceFingerprint: z.string(), threadVersion: z.number().optional() }).passthrough().parse(item);
-        return [ticketKey(index.ref), index];
-      }));
-      const changed = oldSources?.some(old => {
-        const current = currentSources.get(ticketKey(old.ref));
-        return !current || current.sourceFingerprint !== old.fingerprint || old.threadVersion !== undefined && requesterProfileThreadFingerprint(current) !== old.threadVersion;
-      });
-      if (changed) await deps.store.invalidate({ ...common, errorCode: "PROFILE_SOURCE_CHANGED" });
-      const subject = prepareRequesterProfileSubject(fullSubject, bundle.source, mode);
-      const inputFingerprint = fingerprint({ snapshot: semanticSnapshotFingerprint(subject), runtime: deps.generationFingerprint ?? deps.runtime?.runtimeFingerprint ?? null });
-      const isCurrent = async () => {
-        let fresh: RequesterProfileSnapshot;
-        try { fresh = await deps.readSnapshot(identity.userId); }
-        catch (error) {
-          if (safeAnalysisCode(error) !== "EXPORT_REQUESTER_NOT_FOUND") throw new RequesterProfileError(requesterProfileDiagnostic(error, "source_recheck", actionRunId));
-          await deps.store.invalidate({ ...common, errorCode: "PROFILE_SOURCE_REVOKED" });
-          return false;
+      if (!options.apply) { counts.planned++; outcome = "planned"; continue; }
+      if (period && await deps.store.getLastScheduledPeriod(deps.scope.scopeKey, job.requesterId) === period) { counts.skipped++; outcome = "skipped"; continue; }
+      const previousUpdate = await deps.store.getLatestUpdate(deps.scope.scopeKey, job.requesterId);
+      if (options.scheduledPeriodStart && previousUpdate && !shouldRefreshRequesterProfile(now(), options.scheduledPeriodStart, previousUpdate)) { counts.skipped++; outcome = "skipped"; continue; }
+      const attemptedAt = now().toISOString();
+      const actionRunId = `profile-refresh-${randomUUID()}`;
+      const subjectAlias = fingerprint(job.requesterId).slice(0, 16);
+      let failureStage: RequesterProfileStage = "source_read";
+      let modelCall: RequesterProfileFailure["modelCall"];
+      const common = { scopeKey: deps.scope.scopeKey, requesterId: job.requesterId, sourceScope: { baseId: deps.scope.baseId, tableId: deps.scope.tableId }, attemptedAt };
+      const updateFailureArtifact = async (update: { kind: "save"; diagnostic: RequesterProfileFailure["diagnostic"] } | { kind: "clear" }) => {
+        if (!deps.failureStore) return;
+        try {
+          if (update.kind === "save") await deps.failureStore.save({ ...common, diagnostic: update.diagnostic, ...(modelCall ? { modelCall } : {}) });
+          else await deps.failureStore.clear(common);
+        } catch {
+          logger.warn({ layer: "server", module: "requester-profiles", subjectAlias, actionRunId, stage: "save_failure", errorCode: "PROFILE_FAILURE_SAVE_FAILED", operation: update.kind }, "REQUESTER_PROFILE_FAILURE_ARTIFACT_UNAVAILABLE");
         }
-        const one = fresh.bundle.subjects.find(item => item.identity?.userId === identity.userId);
-        const refs = new Map((one?.ticketIndex ?? []).map(item => {
-          const index = z.object({ ref, sourceFingerprint: z.string() }).passthrough().parse(item);
+      };
+      try {
+        const selected = job.source ?? await deps.readSnapshot(job.requesterId);
+        const bundle = validateBundle(JSON.parse(JSON.stringify(selected.bundle)));
+        const fullSubject = bundle.subjects.find(item => item.identity?.userId === job.requesterId);
+        const identity = fullSubject?.identity;
+        if (!fullSubject || !identity || identity.baseId !== deps.scope.baseId || identity.tableId !== deps.scope.tableId) throw Object.assign(new Error("PROFILE_SOURCE_REVOKED"), { code: "PROFILE_SOURCE_REVOKED" });
+        const previous = await deps.store.getCurrent(deps.scope.scopeKey, identity.userId);
+        const oldSources = await deps.store.getSourceManifest(deps.scope.scopeKey, identity.userId);
+        const currentSources = new Map((fullSubject.ticketIndex ?? []).map(item => {
+          const index = z.object({ ref, sourceFingerprint: z.string(), threadVersion: z.number().optional() }).passthrough().parse(item);
           return [ticketKey(index.ref), index];
         }));
-        if (oldSources?.some(old => {
-          const current = refs.get(ticketKey(old.ref));
-          return !current || old.fingerprint !== current.sourceFingerprint || old.threadVersion !== undefined && old.threadVersion !== requesterProfileThreadFingerprint(current);
-        })) await deps.store.invalidate({ ...common, errorCode: "PROFILE_SOURCE_CHANGED" });
-        return !!one && semanticSnapshotFingerprint(prepareRequesterProfileSubject(one, fresh.bundle.source, mode)) === semanticSnapshotFingerprint(subject);
-      };
-      if (previous && previous.failedClaims.length === 0 && !changed && await deps.store.getInputFingerprint(deps.scope.scopeKey, identity.userId) === inputFingerprint) {
+        const changed = oldSources?.some(old => {
+          const current = currentSources.get(ticketKey(old.ref));
+          return !current || current.sourceFingerprint !== old.fingerprint || old.threadVersion !== undefined && requesterProfileThreadFingerprint(current) !== old.threadVersion;
+        });
+        if (changed) await deps.store.invalidate({ ...common, errorCode: "PROFILE_SOURCE_CHANGED" });
+        const subject = prepareRequesterProfileSubject(fullSubject, bundle.source, mode);
+        const inputFingerprint = fingerprint({ snapshot: semanticSnapshotFingerprint(subject), runtime: deps.generationFingerprint ?? deps.runtime?.runtimeFingerprint ?? null });
+        const isCurrent = async () => {
+          let fresh: RequesterProfileSnapshot;
+          try { fresh = await deps.readSnapshot(identity.userId); }
+          catch (error) {
+            if (safeAnalysisCode(error) !== "EXPORT_REQUESTER_NOT_FOUND") throw new RequesterProfileError(requesterProfileDiagnostic(error, "source_recheck", actionRunId));
+            await deps.store.invalidate({ ...common, errorCode: "PROFILE_SOURCE_REVOKED" });
+            return false;
+          }
+          const one = fresh.bundle.subjects.find(item => item.identity?.userId === identity.userId);
+          const refs = new Map((one?.ticketIndex ?? []).map(item => {
+            const index = z.object({ ref, sourceFingerprint: z.string() }).passthrough().parse(item);
+            return [ticketKey(index.ref), index];
+          }));
+          if (oldSources?.some(old => {
+            const current = refs.get(ticketKey(old.ref));
+            return !current || old.fingerprint !== current.sourceFingerprint || old.threadVersion !== undefined && old.threadVersion !== requesterProfileThreadFingerprint(current);
+          })) await deps.store.invalidate({ ...common, errorCode: "PROFILE_SOURCE_CHANGED" });
+          return !!one && semanticSnapshotFingerprint(prepareRequesterProfileSubject(one, fresh.bundle.source, mode)) === semanticSnapshotFingerprint(subject);
+        };
+        if (previous && previous.failedClaims.length === 0 && !changed && await deps.store.getInputFingerprint(deps.scope.scopeKey, identity.userId) === inputFingerprint) {
+          failureStage = "source_recheck";
+          if (!await isCurrent()) throw Object.assign(new Error("PROFILE_SOURCE_CHANGED"), { code: "PROFILE_SOURCE_CHANGED" });
+          failureStage = "save";
+          const saved = await deps.store.saveSuccess({ ...common, result: { schemaVersion: previous.schemaVersion, claims: previous.claims, failedClaims: [], evidence: previous.evidence, limitations: previous.limitations }, coverage: previous.coverage,
+            sourceManifest: oldSources ?? [], inputFingerprint, generatedAt: previous.generatedAt, sourceObservedAt: previous.sourceObservedAt, model: previous.model, methodVersion: previous.methodVersion, ...(period ? { scheduledPeriod: period } : {}) });
+          if (saved) { await updateFailureArtifact({ kind: "clear" }); counts.unchanged++; outcome = "unchanged"; } else { counts.skipped++; outcome = "skipped"; }
+          continue;
+        }
+        if (!options.model || !deps.runtime) throw Object.assign(new Error("PROFILE_MODEL_REQUIRED"), { code: "PROFILE_MODEL_REQUIRED" });
+        failureStage = "analysis";
+        const runtime = deps.runtime;
+        const modelCalls = new Map<string, NonNullable<RequesterProfileFailure["modelCall"]>>();
+        const client: JsonCompletionClient = { createJsonCompletion: async request => {
+          const call: NonNullable<RequesterProfileFailure["modelCall"]> = { prompt: request.prompt };
+          modelCall = call;
+          if (request.actionRunId) modelCalls.set(request.actionRunId, call);
+          const response = await runtime.client.createJsonCompletion(request);
+          call.response = { content: response.content, model: response.model };
+          return response;
+        } };
+        const report = await analyzeSubject({ subject, source: bundle.source, runtime: { ...runtime, client }, outputDir: deps.outputDir, mode, isCurrent });
+        if (report.status !== "complete") throw new RequesterProfileError(report.diagnostic);
         failureStage = "source_recheck";
         if (!await isCurrent()) throw Object.assign(new Error("PROFILE_SOURCE_CHANGED"), { code: "PROFILE_SOURCE_CHANGED" });
+        failureStage = "publish";
+        const value = buildCurrentRequesterProfile({ scope: deps.scope, sourceRaw: JSON.stringify(bundle), snapshot: selected.snapshot, analysis: report, subjectKey: subject.input.subjectKey, attemptedAt, mode });
         failureStage = "save";
-        const saved = await deps.store.saveSuccess({ ...common, result: { schemaVersion: previous.schemaVersion, claims: previous.claims, failedClaims: [], evidence: previous.evidence, limitations: previous.limitations }, coverage: previous.coverage,
-          sourceManifest: oldSources ?? [], inputFingerprint, generatedAt: previous.generatedAt, sourceObservedAt: previous.sourceObservedAt, model: previous.model, methodVersion: previous.methodVersion, ...(period ? { scheduledPeriod: period } : {}) });
-        if (saved) { await updateFailureArtifact({ kind: "clear" }); counts.unchanged++; } else counts.skipped++;
-        continue;
-      }
-      if (!options.model || !deps.runtime) throw Object.assign(new Error("PROFILE_MODEL_REQUIRED"), { code: "PROFILE_MODEL_REQUIRED" });
-      failureStage = "analysis";
-      const runtime = deps.runtime;
-      const modelCalls = new Map<string, NonNullable<RequesterProfileFailure["modelCall"]>>();
-      const client: JsonCompletionClient = { createJsonCompletion: async request => {
-        const call: NonNullable<RequesterProfileFailure["modelCall"]> = { prompt: request.prompt };
-        modelCall = call;
-        if (request.actionRunId) modelCalls.set(request.actionRunId, call);
-        const response = await runtime.client.createJsonCompletion(request);
-        call.response = { content: response.content, model: response.model };
-        return response;
-      } };
-      const report = await analyzeSubject({ subject, source: bundle.source, runtime: { ...runtime, client }, outputDir: deps.outputDir, mode, isCurrent });
-      if (report.status !== "complete") throw new RequesterProfileError(report.diagnostic);
-      failureStage = "source_recheck";
-      if (!await isCurrent()) throw Object.assign(new Error("PROFILE_SOURCE_CHANGED"), { code: "PROFILE_SOURCE_CHANGED" });
-      failureStage = "publish";
-      const value = buildCurrentRequesterProfile({ scope: deps.scope, sourceRaw: JSON.stringify(bundle), snapshot: selected.snapshot, analysis: report, subjectKey: subject.input.subjectKey, attemptedAt, mode });
-      failureStage = "save";
-      const failedClaims = value.result.failedClaims;
-      const saved = value.result.claims.length === 0 && failedClaims.length > 0
-        ? await deps.store.saveRejectedClaims({ ...common, failedClaims, ...(period ? { scheduledPeriod: period } : {}) })
-        : await deps.store.saveSuccess({ ...value, inputFingerprint, ...(period ? { scheduledPeriod: period } : {}) });
-      if (!saved) { counts.skipped++; continue; }
-      counts.acceptedClaims += value.result.claims.length;
-      counts.rejectedClaims += failedClaims.length;
-      if (failedClaims.length) {
-        counts.partial++;
-        for (const claim of failedClaims) for (const diagnostic of claim.errors) {
-          claimErrors.push({ requesterId: job.requesterId, claimId: claim.id, stage: diagnostic.stage, errorCode: diagnostic.errorCode });
+        const failedClaims = value.result.failedClaims;
+        const saved = value.result.claims.length === 0 && failedClaims.length > 0
+          ? await deps.store.saveRejectedClaims({ ...common, failedClaims, ...(period ? { scheduledPeriod: period } : {}) })
+          : await deps.store.saveSuccess({ ...value, inputFingerprint, ...(period ? { scheduledPeriod: period } : {}) });
+        if (!saved) { counts.skipped++; outcome = "skipped"; continue; }
+        counts.acceptedClaims += value.result.claims.length;
+        counts.rejectedClaims += failedClaims.length;
+        if (failedClaims.length) {
+          counts.partial++;
+          outcome = "partial";
+          for (const claim of failedClaims) for (const diagnostic of claim.errors) {
+            claimErrors.push({ requesterId: job.requesterId, claimId: claim.id, stage: diagnostic.stage, errorCode: diagnostic.errorCode });
+          }
+          const firstClaim = failedClaims[0];
+          const chunk = firstClaim?.id.match(/^chunk-(\d+):/);
+          const stageName = chunk ? `chunk-${chunk[1]}-traits` : mode === "full" ? "final-traits" : "single-traits";
+          const stage = report.stages.find(item => item.name === stageName);
+          modelCall = stage?.actionRunId ? modelCalls.get(stage.actionRunId) : modelCall;
+          const diagnostic = firstClaim?.errors[0];
+          if (diagnostic) await updateFailureArtifact({ kind: "save", diagnostic: { ...diagnostic, actionRunId } });
+        } else { await updateFailureArtifact({ kind: "clear" }); counts.succeeded++; outcome = "succeeded"; }
+      } catch (error) {
+        const diagnostic = requesterProfileDiagnostic(error, failureStage);
+        const logContext = { layer: "server", module: "requester-profiles", subjectAlias, actionRunId, configuredModel: requesterProfileLogModel(deps.runtime?.configuredModel) };
+        logger.error({ ...logContext, ...diagnostic }, "REQUESTER_PROFILE_REFRESH_FAILED");
+        try {
+          if (diagnostic.errorCode === "EXPORT_REQUESTER_NOT_FOUND") await deps.store.invalidate({ ...common, errorCode: "PROFILE_SOURCE_REVOKED" });
+          if (await deps.store.saveFailure({ ...common, errorCode: diagnostic.errorCode })) await updateFailureArtifact({ kind: "save", diagnostic });
+        } catch (saveError) {
+          const saveDiagnostic = requesterProfileDiagnostic(saveError, "save_failure", actionRunId);
+          logger.error({ ...logContext, ...saveDiagnostic, originalErrorCode: diagnostic.errorCode }, "REQUESTER_PROFILE_FAILURE_SAVE_FAILED");
+          throw new RequesterProfileError(saveDiagnostic);
         }
-        const firstClaim = failedClaims[0];
-        const chunk = firstClaim?.id.match(/^chunk-(\d+):/);
-        const stageName = chunk ? `chunk-${chunk[1]}-traits` : mode === "full" ? "final-traits" : "single-traits";
-        const stage = report.stages.find(item => item.name === stageName);
-        modelCall = stage?.actionRunId ? modelCalls.get(stage.actionRunId) : modelCall;
-        const diagnostic = firstClaim?.errors[0];
-        if (diagnostic) await updateFailureArtifact({ kind: "save", diagnostic: { ...diagnostic, actionRunId } });
-      } else { await updateFailureArtifact({ kind: "clear" }); counts.succeeded++; }
-    } catch (error) {
-      const diagnostic = requesterProfileDiagnostic(error, failureStage);
-      const logContext = { layer: "server", module: "requester-profiles", subjectAlias, actionRunId, configuredModel: requesterProfileLogModel(deps.runtime?.configuredModel) };
-      logger.error({ ...logContext, ...diagnostic }, "REQUESTER_PROFILE_REFRESH_FAILED");
-      try {
-        if (diagnostic.errorCode === "EXPORT_REQUESTER_NOT_FOUND") await deps.store.invalidate({ ...common, errorCode: "PROFILE_SOURCE_REVOKED" });
-        if (await deps.store.saveFailure({ ...common, errorCode: diagnostic.errorCode })) await updateFailureArtifact({ kind: "save", diagnostic });
-      } catch (saveError) {
-        const saveDiagnostic = requesterProfileDiagnostic(saveError, "save_failure", actionRunId);
-        logger.error({ ...logContext, ...saveDiagnostic, originalErrorCode: diagnostic.errorCode }, "REQUESTER_PROFILE_FAILURE_SAVE_FAILED");
-        throw new RequesterProfileError(saveDiagnostic);
+        errors.push({ requesterId: job.requesterId, stage: diagnostic.stage, errorCode: diagnostic.errorCode });
+        counts.failed++;
       }
-      errors.push({ requesterId: job.requesterId, stage: diagnostic.stage, errorCode: diagnostic.errorCode });
-      counts.failed++;
+    } finally {
+      reportProgress({ ...progressSubject, kind: "end", outcome, durationMs: Math.max(0, performance.now() - startedAt) });
     }
   }
   return { ...counts, errors, claimErrors };

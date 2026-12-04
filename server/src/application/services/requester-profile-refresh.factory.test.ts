@@ -1,10 +1,11 @@
 import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { RefreshRequesterProfileDeps } from "./requester-profile-refresh.js";
+import type { RefreshRequesterProfileDeps, RefreshRequesterProfileOptions } from "./requester-profile-refresh.js";
 import type { Kysely } from "kysely";
 import type { DatabaseSchema } from "../../adapters/postgres/schema.js";
 import { parsePlatformSyncConfig } from "../../config/platform-sync-config.js";
+import * as profileExport from "../../scripts/export-requester-profiles.js";
 import { createRequesterProfileRuntime, createRequesterProfileWorker, withRequesterProfileLock } from "./requester-profile-refresh.factory.js";
 
 const mocks = vi.hoisted(() => ({ connect: vi.fn(), query: vi.fn(), end: vi.fn(), refresh: vi.fn(), info: vi.fn(), error: vi.fn() }));
@@ -101,6 +102,7 @@ it("keeps requester failure details out of worker summary logs", async () => {
   const config = parsePlatformSyncConfig({ larkBase: [{ baseId: scope.baseId, tableId: scope.tableId }], scheduler: { enabled: true, tasks: { requesterProfiles: { ...scope, enabled: true } } } });
   await createRequesterProfileWorker({ db, connectionString: uri, config })!.tick();
   expect(mocks.info).toHaveBeenCalledExactlyOnceWith({ layer: "server", stage: "server.requester_profile.completed", ...counts }, "REQUESTER_PROFILE_REFRESH_COMPLETED");
+  expect(mocks.refresh.mock.calls[0][1]).not.toHaveProperty("onProgress");
 });
 
 it("keeps the injected latest failure under cwd logs after removing temporary analysis output", async () => {
@@ -125,4 +127,36 @@ it("keeps the injected latest failure under cwd logs after removing temporary an
   const files = await readdir(failureDirectory);
   expect(files).toEqual([expect.stringMatching(/^[a-f0-9]{64}\.private\.json$/)]);
   expect(JSON.parse(await readFile(join(failureDirectory, files[0]), "utf8"))).toMatchObject({ diagnostic: { stage: "json_parse", errorCode: "PROFILE_JSON_INVALID" }, modelCall: { prompt: "actual redacted prompt", response: { model: "synthetic-model", content: "invalid output" } } });
+});
+
+
+it("forwards opt-in progress and reads private names only for that refresh", async () => {
+  const observedAt = "2026-12-04T00:00:00Z";
+  const exported = profileExport.buildRequesterProfileExport({ groups: [{ base_id: scope.baseId, table_id: scope.tableId, person_id: "ou_synthetic", tickets: 1 }],
+    rows: [{ base_id: scope.baseId, table_id: scope.tableId, record_id: "record-synthetic", title: "Synthetic ticket", fields_json: { Requester: [{ id: "ou_synthetic", name: "Private synthetic name" }] }, synced_at: observedAt, created_time: observedAt, stale: false, ticket_number: null, ticket_status: null, responsible: null, priority: null, issue_type: null, detail_description: null, thread_id: null, history_complete: null, dirty: null }],
+    observedAt, adapters: { requesterFields: ["Requester"], responsibleFields: ["Responsible"], prepare: () => [], project: (_, createdAt) => ({ createdAt }), redact: value => value, shadow: () => undefined } });
+  const read = vi.spyOn(profileExport, "readRequesterProfileSnapshot").mockImplementation(async (_db, options) => {
+    options.onRequesterName?.({ baseId: scope.baseId, tableId: scope.tableId, requesterId: "ou_synthetic" }, "Private synthetic name");
+    options.onRequesterName?.({ baseId: "other-base", tableId: scope.tableId, requesterId: "ou_synthetic" }, "Wrong base name");
+    options.onRequesterName?.({ baseId: scope.baseId, tableId: "other-table", requesterId: "ou_synthetic" }, "Wrong table name");
+    return exported;
+  });
+  onTestFinished(() => read.mockRestore());
+  const onProgress = vi.fn();
+  const counts = { selected: 1, planned: 1, failed: 0 };
+  mocks.refresh.mockImplementationOnce(async (deps: RefreshRequesterProfileDeps, options: RefreshRequesterProfileOptions) => {
+    expect(options.onProgress).toBe(onProgress);
+    const selected = await deps.readSnapshot(undefined, 1);
+    expect(selected.requesterNames).toEqual(new Map([["ou_synthetic", "Private synthetic name"]]));
+    expect(JSON.stringify(selected)).not.toContain("Private synthetic name");
+    options.onProgress?.({ kind: "start", index: 1, total: 1, requesterId: "ou_synthetic", requesterName: selected.requesterNames?.get("ou_synthetic") ?? "ou_synthetic" });
+    return counts;
+  });
+  const runtime = createRequesterProfileRuntime({ db, connectionString: uri, scope });
+  await expect(runtime.refresh({ top: 1, onProgress })).resolves.toEqual(counts);
+  expect(onProgress).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ requesterName: "Private synthetic name" }));
+  const regular = await runtime.readSnapshot("ou_synthetic");
+  expect(regular.requesterNames).toBeUndefined();
+  expect(read.mock.calls[1][1].onRequesterName).toBeUndefined();
+  expect(read).toHaveBeenCalledTimes(2);
 });
