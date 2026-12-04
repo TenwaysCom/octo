@@ -183,3 +183,23 @@ it('rejects an invalid runtime selection before beginning any database operation
   for (const limit of [0, -1, 1.5, 50, Number.NaN]) await expect(readRequesterProfileSnapshot({ query }, { scopes, selection: { kind: 'top', limit }, adapters, observedAt })).rejects.toThrow()
   expect(query).not.toHaveBeenCalled()
 })
+
+
+it('keeps selected requester names in an opt-in observer only, keyed by exact scope and identity', () => {
+  const groups = [group, { ...group, base_id: 'other-base', table_id: 'other-table', tickets: 1 }, { ...group, person_id: 'ou_nameless', tickets: 1 }]
+  const rows = [
+    row('record-1', { fields_json: { Requester: [{ id: group.person_id, name: '  ', en_name: '  English fallback  ' }, { id: 'ou_unselected', name: 'Unselected private name' }] } }),
+    row('record-2', { fields_json: { Requester: [{ id: group.person_id, name: 'Later private name' }] } }),
+    row('record-other', { base_id: 'other-base', table_id: 'other-table', fields_json: { Requester: [{ id: group.person_id, name: '  Other scoped name  ' }] } }),
+    row('record-nameless', { fields_json: { Requester: [{ id: 'ou_nameless', name: ' ', en_name: '' }] } }),
+  ]
+  const onRequesterName = vi.fn()
+  const result = buildRequesterProfileExport({ groups, rows, observedAt, adapters, onRequesterName })
+  expect(onRequesterName.mock.calls).toEqual([
+    [{ baseId: group.base_id, tableId: group.table_id, requesterId: group.person_id }, 'English fallback'],
+    [{ baseId: 'other-base', tableId: 'other-table', requesterId: group.person_id }, 'Other scoped name'],
+  ])
+  expect(result).toEqual(buildRequesterProfileExport({ groups, rows, observedAt, adapters }))
+  expect(JSON.stringify(result)).not.toMatch(/English fallback|Later private name|Other scoped name|Unselected private name/)
+  expect(JSON.stringify(result.bundle.subjects.map(subject => subject.input))).not.toMatch(/English fallback|Other scoped name/)
+})

@@ -99,6 +99,7 @@ const rowSchema = z.object({
 })
 export const requesterGroupSchema = z.object({ base_id: text, table_id: text, person_id: text, tickets: z.number().int().positive().max(10_000) })
 type Group = z.infer<typeof requesterGroupSchema>
+export type RequesterProfileNameObserver = (identity: { baseId: string; tableId: string; requesterId: string }, name: string) => void
 const personSchema = z.object({ id: text.optional(), name: z.string().optional(), en_name: z.string().optional(), email: z.string().optional() }).passthrough()
 const projectionSchema = z.object({ createdAt: z.string().optional(), closedAt: z.string().optional(), businessLine: z.string().optional(), solution: z.string().optional() })
 interface OctoExportAdapters {
@@ -148,8 +149,8 @@ function collectMentionIdentities(value: unknown, identities: Set<string>): void
   }
 }
 
-/** Pure transformation for all selected records; private indexes retain exact source identities. */
-export function buildRequesterProfileExport(input: { groups: Group[]; rows: unknown[]; observedAt: string; adapters: OctoExportAdapters }) {
+/** Transform selected records; the optional runtime name observer never enters the redacted output. */
+export function buildRequesterProfileExport(input: { groups: Group[]; rows: unknown[]; observedAt: string; adapters: OctoExportAdapters; onRequesterName?: RequesterProfileNameObserver }) {
   const observedAt = z.iso.datetime({ offset: true }).parse(input.observedAt)
   const groups = z.array(requesterGroupSchema).min(1).max(REQUESTER_PROFILE_MAX_TOP).parse(input.groups)
   if (new Set(groups.map(group => JSON.stringify([group.base_id, group.table_id, group.person_id]))).size !== groups.length) throw new Error('EXPORT_DUPLICATE_REQUESTER')
@@ -184,6 +185,8 @@ export function buildRequesterProfileExport(input: { groups: Group[]; rows: unkn
   }
   const aliases = new Map(groups.map((group, index) => [group.person_id, `提问人${index + 1}`]))
   const aliasPeople = (value: ReturnType<typeof people>) => value.map(person => person.id ? { userId: person.id, name: `同事${hash(person.id).slice(0, 6)}` } : { name: '[person]' })
+  const requesterNames = input.onRequesterName ? new Map<string, { identity: Parameters<RequesterProfileNameObserver>[0]; name: string }>() : undefined
+  const selectedRequesters = new Set(groups.map(group => JSON.stringify([group.base_id, group.table_id, group.person_id])))
   const sourceFingerprints: Array<{ ref: { baseId: string; tableId: string; recordId: string }; fingerprint: string }> = []
   const tickets: Ticket[] = rows.map((row, index) => {
     const fields = fieldsByKey.get(rowKeys[index])
@@ -191,6 +194,11 @@ export function buildRequesterProfileExport(input: { groups: Group[]; rows: unkn
     const created = date(row.created_time)
     const projection = projectionSchema.parse(adapters.project(fields, created))
     const rawRequesters = people(fields, adapters.requesterFields), rawResponsible = people(fields, adapters.responsibleFields)
+    if (requesterNames) for (const person of rawRequesters) {
+      const key = JSON.stringify([row.base_id, row.table_id, person.id])
+      const name = person.name?.trim() || person.en_name?.trim()
+      if (person.id && name && selectedRequesters.has(key) && !requesterNames.has(key)) requesterNames.set(key, { identity: { baseId: row.base_id, tableId: row.table_id, requesterId: person.id }, name })
+    }
     const rawPeople = (values: ReturnType<typeof people>) => values.map(person => ({ ...(person.id ? { userId: person.id } : {}), name: person.name ?? person.en_name ?? '' }))
     const ref = { baseId: row.base_id, tableId: row.table_id, recordId: row.record_id }
     // Match the current Ticket API projection: platform-sync-store omits stale, so DSH hashes it as false.
@@ -262,6 +270,7 @@ export function buildRequesterProfileExport(input: { groups: Group[]; rows: unkn
   const latestSyncedAt = tickets.map(ticket => ticket.syncedAt).sort().at(-1)
   const source = { label: 'Octo 数据库脱敏只读快照', observedAt, ...(latestSyncedAt ? { latestSyncedAt } : {}), limitations: ['只读事务内取得固定快照；导出未修改工单、数据库结构或运行模型。'] }
   const scopes = [...new Map(groups.map(group => [JSON.stringify([group.base_id, group.table_id]), { baseId: group.base_id, tableId: group.table_id }])).values()]
+  if (input.onRequesterName && requesterNames) for (const { identity, name } of requesterNames.values()) input.onRequesterName(identity, name)
   return { bundle: { schemaVersion: 'requester-profile-source/v1', source, subjects }, snapshot: { exportedAt: observedAt, source: source.label, transactionReadOnly: true, databaseReadOnlyDefault: true, scopes, tickets, sourceFingerprints } }
 }
 
@@ -273,7 +282,7 @@ export function requesterProfileExportAdapters(): OctoExportAdapters {
 }
 interface ReadOnlyDatabase { query(sql: string, values?: unknown[]): Promise<{ rows: unknown[] }> }
 /** Own one fixed read transaction; rollback on success and failure before returning any export. */
-export async function readRequesterProfileSnapshot(db: ReadOnlyDatabase, options: { scopes: Scope[]; selection: Selection; adapters: OctoExportAdapters; observedAt: string; includeMessages?: boolean }) {
+export async function readRequesterProfileSnapshot(db: ReadOnlyDatabase, options: { scopes: Scope[]; selection: Selection; adapters: OctoExportAdapters; observedAt: string; includeMessages?: boolean; onRequesterName?: RequesterProfileNameObserver }) {
   const ranking = requesterRankingQuery(options.scopes, options.adapters.requesterFields, options.selection)
   await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
   try {
@@ -289,7 +298,7 @@ WHERE o.deleted_at IS NULL AND EXISTS (SELECT 1 FROM jsonb_to_recordset($1::json
  WHERE selected.base_id=s.base_id AND selected.table_id=s.table_id AND EXISTS (
   SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(${peopleExpression})='array' THEN ${peopleExpression} ELSE '[]'::jsonb END) person WHERE person->>'id'=selected.person_id))
 ORDER BY s.base_id, s.table_id, s.record_id LIMIT 10001`, [JSON.stringify(groups), options.adapters.requesterFields])
-    return buildRequesterProfileExport({ groups, rows: result.rows, observedAt: options.observedAt, adapters: options.adapters })
+    return buildRequesterProfileExport({ groups, rows: result.rows, observedAt: options.observedAt, adapters: options.adapters, onRequesterName: options.onRequesterName })
   } finally { await db.query('ROLLBACK') }
 }
 export async function exportRequesterProfiles(args: string[]) {
