@@ -141,6 +141,7 @@ export interface DatabaseSchema {
     meegle_user_key: string | null;
     avatar_url: string | null;
     avatar_source_synced_at: string | null;
+    departments_json: string | null;
     created_at: string;
     updated_at: string;
   };

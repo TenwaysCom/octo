@@ -10,6 +10,29 @@ function jsonResponse(body: Record<string, unknown>, status = 200): Response {
 }
 
 describe("lark contact client", () => {
+  it.each(["Engineering", null, undefined])("reads the requested department name (%s)", async (name) => {
+    const client = new LarkContactClient({
+      appId: "cli_a",
+      appSecret: "secret_a",
+      fetchImpl: async (url, init) => {
+        if (String(url).includes("/auth/v3/tenant_access_token/internal")) {
+          return jsonResponse({ code: 0, tenant_access_token: "tenant-token", expire: 7200 });
+        }
+        expect(String(url)).toBe(
+          "https://open.larksuite.com/open-apis/contact/v3/departments/od_root?department_id_type=open_department_id",
+        );
+        expect(init?.headers).toMatchObject({ Authorization: "Bearer tenant-token" });
+        return jsonResponse({ code: 0, data: {
+          department: name === undefined ? {} : { open_department_id: "od_root", name },
+        } });
+      },
+    });
+
+    await expect(client.getDepartment({ departmentId: "od_root" })).resolves.toEqual({
+      openDepartmentId: "od_root", name: name ?? null,
+    });
+  });
+
   it("uses a tenant access token and lists child departments", async () => {
     const requests: Array<{ url: string; init: RequestInit | undefined }> = [];
     const fetchImpl = async (url: string | URL | Request, init?: RequestInit): Promise<Response> => {

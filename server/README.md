@@ -35,6 +35,19 @@ pnpm --dir server db:import-sqlite -- --sqlite ./data/tenways-octo.sqlite
 4. 如果要导入旧 SQLite 数据，运行 `pnpm --dir server db:import-sqlite -- --sqlite ./data/tenways-octo.sqlite`
 5. 启动服务，后续运行时只使用 PostgreSQL
 
+### 同步联系人及多个部门
+
+```bash
+pnpm --dir server lark:contacts:sync
+pnpm --dir server lark:contacts:sync --source lark-cli-user
+```
+
+读取当前身份可见的 Lark 通讯录，按 open ID 合并人员，把多个部门的 ID、名称保存到 `lark_contacts.departments_json`（JSON 文本数组：`[{"openDepartmentId":"od_example","name":"Example"}]`）。默认应用身份使用 `LARK_APP_ID` / `LARK_APP_SECRET`；`--source lark-cli-user` 使用本机 CLI 已授权的用户身份。两种来源分别受其通讯录权限和可见范围限制。部门名缺失时保存 `null`，不按其他资料推断。
+
+默认从根部门 `0` 遍历所有可见部门，刷新本次出现联系人的部门列表。`--department-id <open_department_id>` 可限制到一个部门及其子部门，增加 `--direct-only` 时只读取该部门的直接成员；限定范围更新保留该联系人范围外已有部门。人员跨页或跨部门出现时按部门 ID 去重并稳定排序。同步不会删除本次未出现的联系人，也不据此推断离职；单独身份/头像更新不清空部门。接口缺少姓名或邮箱时保留该联系人的已有值。
+
+命令沿用 `server/.env` 或进程环境的 `POSTGRES_URI` / `DATABASE_URL` 和 SSH tunnel 配置，只对已有 `lark_contacts` 幂等补充部门列；新库先按上面的数据库步骤初始化。所有通讯录读取成功后才写联系人，CLI 写入在一个事务内完成。只读 Lark，写入 Octo 联系人，不新增定时任务。实现及实际验证见[任务记录](../docs/tasks/platform-sync/2026-12-04-lark-contact-departments.md)。
+
 ### 从 Ticket 区间提取联系人头像
 
 读取指定 Base/Table 的 `lark_base_ticket_syncs.fields_json`，从人员对象和人员数组提取 `id + avatar_url`，按 `open_id` 去重后写入 `lark_contacts.avatar_url`。只接受 `ou_` ID 和 HTTP(S) URL；新联系人只建立 open ID 与头像，邮箱、姓名和 Meegle 关联留空，已有联系人的这些信息保持原值。

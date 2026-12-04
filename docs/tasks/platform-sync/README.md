@@ -2,6 +2,8 @@
 
 范围：Lark、Meegle、GitHub 等平台之间的同步、回写、对账与排障。记录规则见 [Tasks 台账](../README.md)。
 
+- [联系人多部门同步](./2026-12-04-lark-contact-departments.md) — done；53 项相关测试和构建通过；CLI 用户身份实际同步 288 人、331 条部门归属，16 人多部门，数据库回读及源端抽样一致；未部署。
+
 - [生产联系人头像补充到测试库](./2026-11-06-copy-lark-contact-avatars-to-test.md) — done；tenways_octo_test_1021 已补 113 个头像（更新 98、新增 15），事务提交及读回通过；生产只读。
 
 - [Ticket 区间提取人员头像](./2026-11-06-lark-ticket-avatar-extraction.md) — done；按 open_id 增量更新 lark_contacts 头像，35 个相关测试、构建及 PostgreSQL 临时表验证通过；真实库仅预览，未 apply。

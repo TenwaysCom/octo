@@ -1,8 +1,51 @@
 import { createTestPostgresDatabase } from "./test-db.js";
 import { PostgresLarkContactStore } from "./lark-contact-store.js";
-import { ensureLarkContactAvatarColumns } from "./database.js";
+import { ensureLarkContactAvatarColumns, ensureLarkContactDepartmentColumn } from "./database.js";
 
 describe("PostgresLarkContactStore", () => {
+  it("migrates old contacts idempotently and saves, replaces, preserves, and clears multiple departments", async () => {
+    const { db } = await createTestPostgresDatabase();
+    try {
+      const store = new PostgresLarkContactStore(db);
+      const identity = { openId: "ou_multi", name: "Multi", email: "multi@example.com", meegleUserKey: "meegle_multi" };
+      const existing = await store.upsert(identity);
+      await db.schema.alterTable("lark_contacts").dropColumn("departments_json").execute();
+      await ensureLarkContactDepartmentColumn(db);
+      await ensureLarkContactDepartmentColumn(db);
+      expect(await store.getByOpenId(identity.openId)).toMatchObject({ ...identity, departments: [], createdAt: existing.createdAt });
+
+      const departments = [
+        { openDepartmentId: "od_it", name: "IT" },
+        { openDepartmentId: "od_ops", name: "Operations" },
+      ];
+      await store.upsertAvatars([{ openId: identity.openId, avatarUrl: "https://example.com/avatar.png", sourceSyncedAt: "2026-12-04T00:00:00Z" }], "2026-12-04T00:00:00Z");
+      expect(await store.upsert({ ...identity, departments })).toMatchObject({ departments });
+      expect(await store.getByEmail(identity.email)).toMatchObject({ departments });
+      expect(await store.getByMeegleUserKey(identity.meegleUserKey)).toMatchObject({ departments });
+      await store.upsert(identity);
+      expect(await store.getByOpenId(identity.openId)).toMatchObject({ ...identity, departments, avatarUrl: "https://example.com/avatar.png", createdAt: existing.createdAt });
+
+      const renamed = [{ openDepartmentId: "od_ops", name: "Customer Operations" }];
+      await store.upsert({ ...identity, departments: renamed });
+      expect(await store.getByOpenId(identity.openId)).toMatchObject({ departments: renamed });
+      await store.upsert({ ...identity, departments: [] });
+      expect(await store.getByOpenId(identity.openId)).toMatchObject({ departments: [], avatarUrl: "https://example.com/avatar.png" });
+      expect(await db.selectFrom("lark_contacts").select("open_id").execute()).toHaveLength(1);
+    } finally { await db.destroy(); }
+  });
+
+  it("defaults absent or invalid persisted department data to an empty list", async () => {
+    const { db } = await createTestPostgresDatabase();
+    try {
+      const store = new PostgresLarkContactStore(db);
+      await store.upsert({ openId: "ou_legacy" });
+      for (const departmentsJson of [null, "not json", '[{"openDepartmentId":42,"name":"IT"}]']) {
+        await db.updateTable("lark_contacts").set({ departments_json: departmentsJson }).where("open_id", "=", "ou_legacy").execute();
+        expect((await store.getByOpenId("ou_legacy"))?.departments).toEqual([]);
+      }
+    } finally { await db.destroy(); }
+  });
+
   it("adds avatar columns idempotently and incrementally merges avatars without changing contact identity fields", async () => {
     const { db } = await createTestPostgresDatabase();
     try {

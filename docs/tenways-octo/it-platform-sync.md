@@ -117,6 +117,10 @@ Web Meegle 工作项列表默认按状态分组，也支持切换为按类型、
 
 Lark Ticket 详情 Properties 的状态、紧急度、需求人、负责人、类型和 Business Line 支持点击编辑；仅 `platformSync` 权限用户显示编辑入口。字段写入复用独立的 Web Ticket action workflow：写回 Lark Base 后单条同步并清洗，再更新详情与前后导航快照；同步失败显示部分成功。创建/关闭时间及 Shadow AI 仍只读。
 
+#### 联系人及多部门同步
+
+联系人通讯录另由 `pnpm --dir server lark:contacts:sync` 手动同步，支持应用身份及 `--source lark-cli-user`。`lark_contacts.departments_json` 保存 `{ openDepartmentId, name }[]`，按 open ID 聚合一人多个部门，按部门 ID 去重排序。完整根目录同步刷新本次出现联系人的归属；限定部门同步保留范围外已有归属；本次未出现的联系人不删除或推断离职。普通身份更新及头像提取保留部门。脚本只补联系人部门列，读取完成后在事务内写入；不接入平台同步 Worker 或 Web 页面。命令、空值和权限边界见 [Server 使用说明](../../server/README.md#同步联系人及多个部门)，实际验证见[部门同步任务](../tasks/platform-sync/2026-12-04-lark-contact-departments.md)。
+
 #### 从 Ticket 快照增量提取联系人头像
 
 离线脚本从指定 Base/Table、半开时间区间内的 `lark_base_ticket_syncs.fields_json` 提取人员头像 URL，按 `ou_` open ID 去重并写入已有 `lark_contacts.avatar_url`。默认按 Ticket 创建时间筛选，也可选源更新时间或同步时间。来源 Ticket 的 `synced_at` 记入 `avatar_source_synced_at`；只接受较新的观察，已有同时间或更新头像保持原值。新联系人建立 open ID 与头像，已有联系人邮箱、姓名、Meegle 关联保留，普通通讯录同步不清空头像。默认只读预览，`--apply` 仅幂等补充两列并事务写入；不修改 Ticket、认证资料或外部平台，不下载图片、不新增调度。命令和字段语义见 [Server 使用说明](../../server/README.md#从-ticket-区间提取联系人头像)，执行证据见 [任务记录](../tasks/platform-sync/2026-11-06-lark-ticket-avatar-extraction.md)。
