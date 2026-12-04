@@ -1,5 +1,5 @@
 import { sql, type Kysely, type Selectable } from "kysely";
-import type { LarkContactRecord, LarkContactStore } from "../lark/contact-store.js";
+import { parseLarkContactDepartments, type LarkContactDepartment, type LarkContactRecord, type LarkContactStore } from "../lark/contact-store.js";
 import { getSharedDatabase } from "./database.js";
 import type { DatabaseSchema } from "./schema.js";
 
@@ -37,6 +37,7 @@ function toRecord(
     meegleUserKey: row.meegle_user_key,
     avatarUrl: row.avatar_url ?? null,
     avatarSourceSyncedAt: row.avatar_source_synced_at ?? null,
+    departments: parseLarkContactDepartments(row.departments_json),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -127,6 +128,7 @@ export class PostgresLarkContactStore implements LarkContactStore {
     email?: string | null;
     name?: string | null;
     meegleUserKey?: string | null;
+    departments?: LarkContactDepartment[];
   }): Promise<LarkContactRecord> {
     const existing = await this.getByOpenId(input.openId);
     const createdAt = existing?.createdAt ?? new Date().toISOString();
@@ -136,18 +138,21 @@ export class PostgresLarkContactStore implements LarkContactStore {
     const meegleUserKey = input.meegleUserKey === undefined
       ? existing?.meegleUserKey ?? null
       : input.meegleUserKey;
+    const departments = input.departments ?? existing?.departments ?? [];
 
     await this.database.insertInto("lark_contacts").values({
       open_id: input.openId,
       email,
       name,
       meegle_user_key: meegleUserKey,
+      departments_json: JSON.stringify(departments),
       created_at: createdAt,
       updated_at: updatedAt,
     }).onConflict((conflict) => conflict.column("open_id").doUpdateSet({
       email,
       name,
       meegle_user_key: meegleUserKey,
+      ...(input.departments === undefined ? {} : { departments_json: JSON.stringify(departments) }),
       updated_at: updatedAt,
     })).execute();
 
@@ -158,6 +163,7 @@ export class PostgresLarkContactStore implements LarkContactStore {
       meegleUserKey,
       avatarUrl: existing?.avatarUrl ?? null,
       avatarSourceSyncedAt: existing?.avatarSourceSyncedAt ?? null,
+      departments,
       createdAt,
       updatedAt,
     };

@@ -286,6 +286,7 @@ function initLarkContactsTable(db: DatabaseSync): void {
       email TEXT,
       name TEXT,
       meegle_user_key TEXT,
+      departments_json TEXT,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -329,6 +330,7 @@ function initSchema(db: DatabaseSync): void {
   ensureColumn(db, "lark_contacts", "email", "TEXT");
   ensureColumn(db, "lark_contacts", "name", "TEXT");
   ensureColumn(db, "lark_contacts", "meegle_user_key", "TEXT");
+  ensureColumn(db, "lark_contacts", "departments_json", "TEXT");
   db.exec(`
     CREATE UNIQUE INDEX IF NOT EXISTS users_lark_identity_unique
     ON users(lark_tenant_key, lark_id)

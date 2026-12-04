@@ -42,6 +42,7 @@ export interface LarkContactListUsersResult {
 }
 
 export interface LarkContactDirectoryClient {
+  getDepartment(input: { departmentId: string }): Promise<LarkDepartment>;
   listChildDepartments(input: LarkContactListDepartmentsRequest): Promise<LarkContactListDepartmentsResult>;
   listUsersByDepartment(input: LarkContactListUsersRequest): Promise<LarkContactListUsersResult>;
 }
@@ -126,6 +127,19 @@ export class LarkContactClient implements LarkContactDirectoryClient, LarkContac
     this.baseUrl = trimTrailingSlash(options.baseUrl || "https://open.larksuite.com");
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.pageSize = options.pageSize ?? 50;
+  }
+
+  async getDepartment(input: { departmentId: string }): Promise<LarkDepartment> {
+    const data = await this.request<{ department?: LarkDepartmentApiItem }>(
+      "GET",
+      `/open-apis/contact/v3/departments/${encodeURIComponent(input.departmentId)}`,
+      { department_id_type: "open_department_id" },
+    );
+    return {
+      openDepartmentId: readString(data.department?.open_department_id)
+        ?? readString(data.department?.department_id) ?? input.departmentId,
+      name: readString(data.department?.name) ?? null,
+    };
   }
 
   async listChildDepartments(input: LarkContactListDepartmentsRequest): Promise<LarkContactListDepartmentsResult> {

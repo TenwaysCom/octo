@@ -147,6 +147,10 @@ export async function ensureLarkContactAvatarColumns(db: Kysely<DatabaseSchema>)
   await sql`ALTER TABLE lark_contacts ADD COLUMN IF NOT EXISTS avatar_source_synced_at text`.execute(db);
 }
 
+export async function ensureLarkContactDepartmentColumn(db: Kysely<DatabaseSchema>): Promise<void> {
+  await sql`ALTER TABLE lark_contacts ADD COLUMN IF NOT EXISTS departments_json text`.execute(db);
+}
+
 export async function ensureRequesterProfileSchema(db: Kysely<DatabaseSchema>): Promise<void> {
   await db.schema.createTable("requester_profiles").ifNotExists()
     .addColumn("scope_key", "text", c => c.notNull())
@@ -292,11 +296,13 @@ export async function ensurePostgresSchema(db: Kysely<DatabaseSchema>): Promise<
     .addColumn("meegle_user_key", "text")
     .addColumn("avatar_url", "text")
     .addColumn("avatar_source_synced_at", "text")
+    .addColumn("departments_json", "text")
     .addColumn("created_at", "text", (column) => column.notNull())
     .addColumn("updated_at", "text", (column) => column.notNull())
     .execute();
 
   await ensureLarkContactAvatarColumns(db);
+  await ensureLarkContactDepartmentColumn(db);
 
   await db.schema
     .createTable("user_tokens")

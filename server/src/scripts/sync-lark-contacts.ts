@@ -2,7 +2,7 @@ import "dotenv/config";
 import { execFile } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { LarkContactClient, type LarkContactDirectoryClient } from "../adapters/lark/contact-client.js";
-import { createPostgresDatabase, ensurePostgresSchema } from "../adapters/postgres/database.js";
+import { createPostgresDatabase, ensureLarkContactDepartmentColumn } from "../adapters/postgres/database.js";
 import { PostgresLarkContactStore } from "../adapters/postgres/lark-contact-store.js";
 import { preparePostgresConnection } from "../adapters/postgres/ssh-tunnel.js";
 import { syncLarkContacts } from "../application/services/lark-contact-sync.service.js";
@@ -134,6 +134,18 @@ export class LarkCliUserContactClient implements LarkContactDirectoryClient {
   } = {}) {
     this.larkCliBin = options.larkCliBin || "lark-cli";
     this.runLarkCli = options.runLarkCli ?? ((args) => runLarkCliCommand(this.larkCliBin, args));
+  }
+
+  async getDepartment(input: { departmentId: string }): Promise<{ openDepartmentId: string; name: string | null }> {
+    const data = await this.get<{ department?: LarkCliDepartmentItem }>(
+      `/open-apis/contact/v3/departments/${encodeURIComponent(input.departmentId)}`,
+      { department_id_type: "open_department_id" },
+    );
+    return {
+      openDepartmentId: readString(data.department?.open_department_id)
+        ?? readString(data.department?.department_id) ?? input.departmentId,
+      name: readString(data.department?.name) ?? null,
+    };
   }
 
   async listChildDepartments(input: {
@@ -281,14 +293,14 @@ async function main(): Promise<void> {
   const connection = await preparePostgresConnection(args.postgresUri);
   const db = createPostgresDatabase(connection.postgresUri);
   try {
-    await ensurePostgresSchema(db);
-    const result = await syncLarkContacts({
+    await ensureLarkContactDepartmentColumn(db);
+    const result = await db.transaction().execute((trx) => syncLarkContacts({
       client,
-      store: new PostgresLarkContactStore(db),
+      store: new PostgresLarkContactStore(trx),
       rootDepartmentId: args.rootDepartmentId,
       pageSize: args.pageSize,
       includeChildDepartments: args.includeChildDepartments,
-    });
+    }));
 
     process.stdout.write([
       "[lark-contacts] sync completed",

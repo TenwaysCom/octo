@@ -73,6 +73,26 @@ describe("sync-lark-contacts script", () => {
     expect(formatSyncLarkContactsError(new Error("no dept authority error"))).toContain("--direct-only");
   });
 
+  it.each(["Engineering", null, undefined])("uses the user identity to read the root department name (%s)", async (name) => {
+    const calls: string[][] = [];
+    const client = new LarkCliUserContactClient({
+      runLarkCli: async (args) => {
+        calls.push(args);
+        return JSON.stringify({ code: 0, data: {
+          department: name === undefined ? {} : { open_department_id: "od_root", name },
+        } });
+      },
+    });
+
+    await expect(client.getDepartment({ departmentId: "od_root" })).resolves.toEqual({
+      openDepartmentId: "od_root", name: name ?? null,
+    });
+    expect(calls).toEqual([[
+      "api", "GET", "/open-apis/contact/v3/departments/od_root", "--as", "user",
+      "--params", JSON.stringify({ department_id_type: "open_department_id" }), "--format", "json",
+    ]]);
+  });
+
   it("uses lark-cli user identity to list users by department", async () => {
     const calls: string[][] = [];
     const client = new LarkCliUserContactClient({

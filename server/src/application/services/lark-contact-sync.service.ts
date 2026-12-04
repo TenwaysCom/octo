@@ -1,4 +1,4 @@
-import type { LarkContactStore } from "../../adapters/lark/contact-store.js";
+import type { LarkContactDepartment, LarkContactStore } from "../../adapters/lark/contact-store.js";
 import type {
   LarkContactDirectoryClient,
   LarkContactUser,
@@ -24,23 +24,27 @@ export interface SyncLarkContactsResult {
 
 export async function syncLarkContacts(request: SyncLarkContactsRequest): Promise<SyncLarkContactsResult> {
   const rootDepartmentId = request.rootDepartmentId ?? "0";
-  const departmentIds = request.includeChildDepartments === false
-    ? [rootDepartmentId]
-    : await listDepartmentIds(request.client, rootDepartmentId, request.pageSize);
+  const rootDepartment = await request.client.getDepartment({ departmentId: rootDepartmentId });
+  const departments = request.includeChildDepartments === false
+    ? [{ openDepartmentId: rootDepartmentId, name: normalizeString(rootDepartment.name) ?? null }]
+    : await listDepartments(request.client, rootDepartmentId, rootDepartment.name, request.pageSize);
+  const scannedDepartmentIds = new Set(departments.map((department) => department.openDepartmentId));
   const contactsByOpenId = new Map<string, {
     openId: string;
     email: string | null;
     name: string | null;
+    departments: LarkContactDepartment[];
   }>();
 
   const result: SyncLarkContactsResult = {
-    departmentsScanned: departmentIds.length,
+    departmentsScanned: departments.length,
     usersScanned: 0,
     contactsUpserted: 0,
     contactsSkipped: 0,
   };
 
-  for (const departmentId of departmentIds) {
+  for (const department of departments) {
+    const departmentId = department.openDepartmentId;
     let pageToken: string | undefined;
     do {
       const page = await request.client.listUsersByDepartment({
@@ -57,8 +61,13 @@ export async function syncLarkContacts(request: SyncLarkContactsRequest): Promis
           continue;
         }
 
-        if (!contactsByOpenId.has(contact.openId)) {
-          contactsByOpenId.set(contact.openId, contact);
+        const existing = contactsByOpenId.get(contact.openId);
+        if (existing) {
+          if (!existing.departments.some((item) => item.openDepartmentId === departmentId)) {
+            existing.departments.push(department);
+          }
+        } else {
+          contactsByOpenId.set(contact.openId, { ...contact, departments: [department] });
         }
       }
 
@@ -66,7 +75,22 @@ export async function syncLarkContacts(request: SyncLarkContactsRequest): Promis
     } while (pageToken);
   }
 
-  for (const contact of contactsByOpenId.values()) {
+  const contacts = Array.from(contactsByOpenId.values());
+  for (const contact of contacts) {
+    const existing = await request.store.getByOpenId(contact.openId);
+    contact.email ??= existing?.email ?? null;
+    contact.name ??= existing?.name ?? null;
+    if (rootDepartmentId !== "0" || request.includeChildDepartments === false) {
+      contact.departments.push(...(existing?.departments ?? []).filter(
+        (department) => !scannedDepartmentIds.has(department.openDepartmentId),
+      ));
+    }
+  }
+
+  for (const contact of contacts) {
+    contact.departments = Array.from(new Map(
+      contact.departments.map((department) => [department.openDepartmentId, department]),
+    ).values()).sort((left, right) => left.openDepartmentId.localeCompare(right.openDepartmentId));
     await request.store.upsert(contact);
     result.contactsUpserted += 1;
   }
@@ -75,13 +99,14 @@ export async function syncLarkContacts(request: SyncLarkContactsRequest): Promis
   return result;
 }
 
-async function listDepartmentIds(
+async function listDepartments(
   client: LarkContactDirectoryClient,
   rootDepartmentId: string,
+  rootDepartmentName: string | null,
   pageSize?: number,
-): Promise<string[]> {
+): Promise<LarkContactDepartment[]> {
   const seen = new Set<string>([rootDepartmentId]);
-  const departmentIds = [rootDepartmentId];
+  const departments = [{ openDepartmentId: rootDepartmentId, name: normalizeString(rootDepartmentName) ?? null }];
   const pendingDepartmentIds = [rootDepartmentId];
 
   for (let index = 0; index < pendingDepartmentIds.length; index += 1) {
@@ -99,7 +124,7 @@ async function listDepartmentIds(
         const departmentId = normalizeString(department.openDepartmentId);
         if (departmentId && !seen.has(departmentId)) {
           seen.add(departmentId);
-          departmentIds.push(departmentId);
+          departments.push({ openDepartmentId: departmentId, name: normalizeString(department.name) ?? null });
           pendingDepartmentIds.push(departmentId);
         }
       }
@@ -108,7 +133,7 @@ async function listDepartmentIds(
     } while (pageToken);
   }
 
-  return departmentIds;
+  return departments;
 }
 
 function normalizeContact(user: LarkContactUser): {
