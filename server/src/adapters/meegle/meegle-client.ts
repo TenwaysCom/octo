@@ -1,3 +1,4 @@
+import { richText } from "./meegle-rich-text.js";
 import { logger } from "../../logger.js";
 import { normalizeTimestamp } from "../../utils/normalize-timestamp.js";
 import { resolveMeegleSourceUpdatedAt } from "./meegle-source-updated-at.js";
@@ -595,7 +596,7 @@ export function parseWorkitem(data: Record<string, unknown>): MeegleWorkitem {
 }
 
 function parseComment(data: Record<string, unknown>): MeegleComment {
-  const authorData = data.author;
+  const authorData = data.author ?? data.creator;
   let author = "";
   if (typeof authorData === "object" && authorData !== null) {
     author = String((authorData as Record<string, unknown>).name || (authorData as Record<string, unknown>).displayName || "");
@@ -603,11 +604,11 @@ function parseComment(data: Record<string, unknown>): MeegleComment {
     author = String(authorData || "");
   }
 
-  const created_at = String(data.created_at || data.created || data.createdAt || "");
+  const created_at = String(data.created_at || data.created || data.createdAt || data.create_time || "");
 
   return {
     id: String(data.id || ""),
-    content: String(data.content || data.body || ""),
+    content: richText(data.content ?? data.body ?? data.comment_content),
     author,
     created_at,
   };
@@ -619,6 +620,16 @@ function parseSpace(data: Record<string, unknown>): MeegleSpace {
     name: String(data.name || ""),
     description: data.description as string | undefined,
   };
+}
+
+function checkedItems(data: Record<string, unknown>, keys: string[]): Record<string, unknown>[] {
+  const code = data.err_code ?? asRecordValue(data.err)?.code ?? data.code;
+  if (code !== undefined && Number(code) !== 0) throw new MeegleAPIError("Meegle read denied or failed", 400);
+  const payload = data.data ?? data;
+  if (!Array.isArray(payload) && !keys.some((key) => Array.isArray(asRecordValue(payload)?.[key]))) {
+    throw new MeegleAPIError("Unexpected Meegle response", 502);
+  }
+  return parseItemsList(payload, keys);
 }
 
 function parseItemsList(data: unknown, keys: string[]): Record<string, unknown>[] {
@@ -1011,7 +1022,7 @@ export class MeegleClient {
     };
 
     const data = await this.request(req);
-    const items = parseItemsList(data.data ?? data, ["items"]);
+    const items = checkedItems(data, ["items", "work_items"]);
     return items.map(parseWorkitem);
   }
 
@@ -1570,6 +1581,10 @@ export class MeegleClient {
     workitemType: string,
     workitemId: string,
   ): Promise<MeegleComment[]> {
+    return (await this.getCommentPage(projectKey, workitemType, workitemId)).items;
+  }
+
+  async getCommentPage(projectKey: string, workitemType: string, workitemId: string) {
     const req: ApiReq = {
       httpMethod: "GET",
       apiPath: API_PATH_COMMENT_LIST,
@@ -1582,8 +1597,11 @@ export class MeegleClient {
     };
 
     const data = await this.request(req);
-    const items = parseItemsList(data.data ?? data, ["items"]);
-    return items.map(parseComment);
+    const items = checkedItems(data, ["items", "comments", "list"]);
+    const page = asRecordValue(data.data) ?? data;
+    const pagination = asRecordValue(page.pagination) ?? asRecordValue(data.pagination) ?? page;
+    const hasMore = pagination.has_more === true || Number(pagination.total) > items.length;
+    return { items: items.map(parseComment), hasMore };
   }
 
   async updateComment(
@@ -1646,8 +1664,7 @@ export class MeegleClient {
     };
 
     const data = await this.request(req);
-    const result = data.data ?? data;
-    return Array.isArray(result) ? result : [];
+    return checkedItems(data, ["fields", "list", "items"]);
   }
 
   // ==================== Workflow Template Methods ====================

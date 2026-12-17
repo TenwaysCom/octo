@@ -189,6 +189,43 @@ const meegleWorkitemSchema = z.object({
   syncedAt: z.string(),
 });
 
+const includeSource = z.literal("true").optional().transform((value) => value === "true");
+export const meegleWorkitemPreviewQuerySchema = meegleWorkitemRefSchema.extend({
+  projectKey: z.string().max(200).regex(/^[a-zA-Z0-9_-]+$/),
+  workItemTypeKey: z.string().max(200).regex(/^[a-zA-Z0-9_-]+$/),
+  comments: includeSource,
+  tickets: includeSource,
+  documents: includeSource,
+}).strict();
+
+export const meegleWorkitemPreviewResponseSchema = meegleWorkitemSchema.extend({
+  githubPullRequests: z.array(meegleWorkitemSchema.shape.githubPullRequests.element.omit({ odooShBuilds: true })),
+  detail: z.object({
+    source: z.enum(["live", "snapshot"]),
+    url: z.string().url(),
+    systemLabels: z.array(z.string()),
+    regions: z.array(z.enum(["eu", "uk", "us"])),
+    description: z.string().optional(),
+    storySummary: z.string().optional(),
+    acceptanceCriteria: z.string().optional(),
+    techSummary: z.string().optional(),
+    stepsToReproduce: z.string().optional(),
+    expectedResult: z.string().optional(),
+    actualResult: z.string().optional(),
+    comments: z.array(z.object({
+      text: z.string(), createdAt: z.string().optional(), author: z.string().optional(),
+    })).optional(),
+    tickets: z.array(z.object({
+      baseId: z.string(), tableId: z.string(), recordId: z.string(), ticketNumber: z.string().optional(),
+      title: z.string(), status: z.string().optional(), description: z.string().optional(), syncedAt: z.string(),
+    })).optional(),
+    documents: z.array(z.object({ url: z.string().url(), text: z.string() })).optional(),
+    unavailable: z.array(z.string()).optional(),
+    truncated: z.array(z.string()).optional(),
+    linkOnly: z.array(z.string()).optional(),
+  }),
+});
+
 const meegleSprintDetailsSchema = z.array(z.object({
     projectKey: z.string(),
     projectName: z.string().optional(),

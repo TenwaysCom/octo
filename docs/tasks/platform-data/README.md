@@ -1,5 +1,7 @@
 # Platform Data Tasks
 
+- [Meegle 单项引用资料](2026-12-17-meegle-workitem-preview.md) — done，DSH 按需引用工作项详情已做本地验证，未部署。
+
 - [Ticket 合并自动保存与提交恢复](2026-11-06-lark-ticket-batched-autosave.md) — done；六属性 1 秒合并、持久提交与冲突/超时恢复完成，Server/FE 及合成浏览器通过；未部署。
 
 范围：Meegle Workitem、Lark Ticket、GitHub PR 的列表、详情、本地扩展数据、关联展示与 Platform Data Web API。平台拉取、清洗、checkpoint、stale、回写与对账归 `platform-sync`；平台授权归 `platform-auth`；AI 分析与自动化归对应 AI 模块。记录规则见 [Tasks 台账](../README.md)。

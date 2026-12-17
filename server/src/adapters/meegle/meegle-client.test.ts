@@ -362,3 +362,25 @@ describe("MeegleClient operation records", () => {
     expect(JSON.parse(fetch.mock.calls[1][1].body)).toMatchObject({ start_from: "cursor-2" });
   });
 });
+
+describe("Meegle preview reads", () => {
+  it("keeps plain rich-text comment content, page coverage and field option labels", async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({ data: { comments: [
+        { id: 1, content: { content: [{ text: "Confirmed" }, { type: "image", text: "excluded" }] }, creator: { name: "PM" } },
+        { id: 2, content: JSON.stringify({ ops: [{ insert: "EU and UK" }, { insert: { image: "excluded" } }] }) },
+      ], pagination: { total: 8 } } }))
+      .mockResolvedValueOnce(Response.json({ data: { fields: [{ field_key: "system", option: [{ option_id: 1, option_name: "UK" }] }] } }))
+      .mockResolvedValueOnce(Response.json({ err_code: 123, data: { items: [] } }))
+      .mockResolvedValueOnce(Response.json({ data: { not_a_page: true } }));
+    const client = new MeegleClient({ userToken: "token", userKey: "user" }, {
+      fetch, requestLimiter: { wait: vi.fn().mockResolvedValue(undefined) },
+    });
+    await expect(client.getCommentPage("test", "story", "1")).resolves.toMatchObject({
+      items: [{ id: "1", content: "Confirmed", author: "PM" }, { id: "2", content: "EU and UK" }], hasMore: true,
+    });
+    await expect(client.getFields("test")).resolves.toEqual([{ field_key: "system", option: [{ option_id: 1, option_name: "UK" }] }]);
+    await expect(client.getWorkitemDetails("test", "story", ["1"])).rejects.toThrow("Meegle read denied or failed");
+    await expect(client.getComments("test", "story", "1")).rejects.toThrow("Unexpected Meegle response");
+  });
+});

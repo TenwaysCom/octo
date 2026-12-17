@@ -28,6 +28,7 @@ const DEFAULT_EXEMPT_PATHS = new Set([
   "/api/web/platform-data/search",
   "/api/web/platform-data/lark-ticket-filter-options",
   "/api/web/platform-data/meegle-workitems",
+  "/api/web/platform-data/meegle-workitem-preview",
   "/api/web/meegle-workitems/pull-request-candidates",
   "/api/web/meegle-workitems/link-pull-request",
   "/api/web/platform-data/github-pull-requests",

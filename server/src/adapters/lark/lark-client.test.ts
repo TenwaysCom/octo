@@ -53,6 +53,53 @@ describe("lark-client", () => {
     vi.clearAllMocks();
   });
 
+  it("uses the active user's SDK for docx and Wiki text without fetching files", async () => {
+    const client = new LarkClient({ accessToken: "user-token", baseUrl: "https://open.larksuite.com" });
+    const http = vi.spyOn(defaultHttpInstance, "request")
+      .mockResolvedValueOnce({ code: 0, data: { node: { obj_type: "docx", obj_token: "the_doc" } } })
+      .mockResolvedValue({ code: 0, data: { content: "Requirements" } });
+    try {
+      await expect(client.readDocumentText("wiki", "node123")).resolves.toBe("Requirements");
+      await expect(client.readDocumentText("docx", "doc123")).resolves.toBe("Requirements");
+      expect(http.mock.calls.map(([options]) => options.url)).toEqual([
+        "https://open.larksuite.com/open-apis/wiki/v2/spaces/get_node",
+        "https://open.larksuite.com/open-apis/docx/v1/documents/the_doc/raw_content",
+        "https://open.larksuite.com/open-apis/docx/v1/documents/doc123/raw_content",
+      ]);
+      expect(http.mock.calls[0][0].params).toMatchObject({ token: "node123" });
+      for (const [options] of http.mock.calls) expect(options).toMatchObject({
+        method: "GET", headers: { Authorization: "Bearer user-token" }, timeout: 2000, signal: expect.any(AbortSignal),
+      });
+      http.mockResolvedValueOnce({ code: 0, data: { items: [{ message_id: "om_root" }] } });
+      await client.getMessage("om_root");
+      const [imRequest] = http.mock.calls[3];
+      expect(imRequest.url).toContain("/im/v1/messages/om_root");
+      expect(imRequest.timeout).toBeUndefined();
+      expect(imRequest).not.toHaveProperty("signal");
+    } finally {
+      http.mockRestore();
+    }
+  });
+
+  it("refuses tenant-token fallback, path fragments, non-docx Wiki nodes and failed responses", async () => {
+    const app = new LarkClient({ appId: "app", appSecret: "unused" });
+    const tenantRead = vi.spyOn(app["client"].docx.document, "rawContent").mockResolvedValue({ code: 0 });
+    await expect(app.readDocumentText("docx", "doc123")).resolves.toBeUndefined();
+    expect(tenantRead).not.toHaveBeenCalled();
+    const client = new LarkClient({ accessToken: "user-token" });
+    vi.spyOn(client["client"].wiki.space, "getNode")
+      .mockResolvedValueOnce({ code: 0, data: { node: { obj_type: "file", obj_token: "file", node_type: "origin" } } })
+      .mockResolvedValueOnce({ code: 0, data: { node: { obj_type: "docx", obj_token: "../other", node_type: "origin" } } })
+      .mockResolvedValueOnce({ code: 403, data: { node: { obj_type: "docx", obj_token: "doc", node_type: "origin" } } });
+    const read = vi.spyOn(client["client"].docx.document, "rawContent").mockResolvedValue({ code: 403, data: { content: "denied" } });
+    await expect(client.readDocumentText("docx", "doc/other")).resolves.toBeUndefined();
+    for (const node of ["file", "unsafe", "private"]) {
+      await expect(client.readDocumentText("wiki", node)).resolves.toBeUndefined();
+    }
+    expect(read).not.toHaveBeenCalled();
+    await expect(client.readDocumentText("docx", "doc123")).resolves.toBeUndefined();
+  });
+
   it("downloads an image through the SDK user identity and enforces a streaming size limit", async () => {
     const client = new LarkClient({ accessToken: "user-token" });
     const data = Buffer.from([1, 2, 3, 4]);

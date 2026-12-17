@@ -14,12 +14,16 @@ import { normalizeLarkTimestamp } from "./lark-timestamp.js";
 
 const clientLogger = logger.child({ module: "lark-client" });
 const imageTimeoutMs = 60_000;
+const documentTimeoutMs = 2_000;
 const defaultLarkHttp: lark.HttpInstance = lark.defaultHttpInstance;
 const larkHttpInstance: lark.HttpInstance = {
   ...defaultLarkHttp,
   request: (options) => {
     const isImageStream = options.responseType === "stream" && options.params?.type === "image"
       && /\/im\/v1\/messages\/[^/]+\/resources\/[^/]+$/.test(options.url ?? "");
+    if (/\/(?:wiki\/v2\/spaces\/get_node|docx\/v1\/documents\/[^/]+\/raw_content)$/.test(options.url ?? "")) {
+      return lark.defaultHttpInstance.request({ ...options, timeout: documentTimeoutMs, signal: AbortSignal.timeout(documentTimeoutMs) });
+    }
     return lark.defaultHttpInstance.request(isImageStream
       ? { ...options, timeout: imageTimeoutMs, signal: AbortSignal.timeout(imageTimeoutMs) }
       : options);
@@ -348,6 +352,22 @@ export class LarkClient {
       );
       throw this.handleRequestError(error);
     }
+  }
+
+  /** Resolve only user-readable docx documents, including Wiki nodes. Never fetch a supplied URL. */
+  async readDocumentText(kind: "docx" | "wiki", token: string): Promise<string | undefined> {
+    const validToken = /^[a-zA-Z0-9_-]{1,128}$/;
+    if (!this.accessToken || !validToken.test(token)) return undefined;
+    const auth = lark.withUserAccessToken(this.accessToken);
+    let documentId = token;
+    if (kind === "wiki") {
+      const response = await this.client.wiki.space.getNode({ params: { token } }, auth);
+      const node = response.data?.node;
+      if (response.code !== 0 || node?.obj_type !== "docx" || !node.obj_token || !validToken.test(node.obj_token)) return undefined;
+      documentId = node.obj_token;
+    }
+    const response = await this.client.docx.document.rawContent({ path: { document_id: documentId } }, auth);
+    return response.code === 0 ? response.data?.content : undefined;
   }
 
   async downloadMessageImage({ messageId, imageKey, maxBytes }: {

@@ -175,6 +175,10 @@ describe("PostgresPlatformSyncStore", () => {
     }));
     await expect(store.findGitHubPullRequest({ owner: "acme", repo: "app", pullNumber: 404 })).resolves.toBeUndefined();
     await expect(store.countGitHubPullRequests()).resolves.toBe(1);
+    await expect(store.listGitHubPullRequestLinks(["123"])).resolves.toEqual([
+      expect.objectContaining({ meegleId: "123", pullNumber: 2 }),
+    ]);
+    await expect(store.listGitHubPullRequestLinks(["12"])).resolves.toEqual([]);
     await expect(store.listGitHubPullRequestLinks(["123", "456"])) .resolves.toEqual([
       expect.objectContaining({ meegleId: "123", pullNumber: 2, headRef: "feature/m-123", baseRef: "main", state: "open", isDraft: false }),
       expect.objectContaining({ meegleId: "456", pullNumber: 2, headRef: "feature/m-123", baseRef: "main", state: "open", isDraft: false }),

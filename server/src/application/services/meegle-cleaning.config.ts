@@ -82,6 +82,29 @@ export function getMeegleCleaningFieldKeys(workItemTypeKey: string): string[] {
   ])];
 }
 
+/** A reference needs every label, not the single routing region used for PR links. */
+export function previewSystemLabels(
+  type: string,
+  fields: Map<string, unknown>,
+  options: Map<string, Map<string, string>>,
+): string[] {
+  const mapping = SYSTEM_FIELD_MAPPING[type];
+  const keys = [mapping?.primary, mapping?.fallback, "system", "relevantSystem"];
+  const labels = new Set<string>();
+  for (const key of keys) {
+    if (!key) continue;
+    const raw = fields.get(key);
+    const container = asRecord(raw);
+    const values = container?.key_label_value_list ?? container?.key_label_value ?? raw;
+    for (const value of Array.isArray(values) ? values : [values]) {
+      const option = asRecord(value);
+      const label = toSingleDisplayValue(value) || stringValue(option?.option_name ?? option?.option_id ?? option?.key);
+      if (label) labels.add(options.get(key)?.get(label) ?? label);
+    }
+  }
+  return [...labels];
+}
+
 export function extractMeegleSystemRegion(workitem: MeegleWorkitem): MeegleSystemRegionProjection {
   const mapping = SYSTEM_FIELD_MAPPING[workitem.type];
   if (!mapping) return { present: false, warnings: [] };

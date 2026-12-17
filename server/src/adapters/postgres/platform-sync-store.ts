@@ -1404,6 +1404,8 @@ export class PostgresPlatformSyncStore implements PlatformSyncStore {
         "owner", "repo", "pull_number", "title", "state", "merged_at", "html_url", "head_ref", "base_ref", "is_draft", "meegle_ids",
       ])
       .where("meegle_ids", "!=", "[]")
+      .$if(meegleWorkItemIds.length === 1 && /^\d+$/.test(meegleWorkItemIds[0]), (query) =>
+        query.where("meegle_ids", "like", `%"${meegleWorkItemIds[0]}"%`))
       .execute();
 
     return rows.flatMap((row) => (parseStringArray(row.meegle_ids) ?? [])

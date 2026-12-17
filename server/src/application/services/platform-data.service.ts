@@ -8,6 +8,8 @@ import {
 } from "../../adapters/postgres/platform-sync-store.js";
 import type { OdooDevopsEnvironment } from "../../adapters/odoo-devops/odoo-devops-branches-client.js";
 import type { OdooDevopsBranchesService, OdooDevopsBranchesAsyncResult } from "./odoo-devops-branches.service.js";
+import { isMeegleSprintType } from "../../domain/meegle-workitem-types.js";
+import { readMeeglePreview, type MeeglePreviewDeps, type MeeglePreviewQuery } from "./meegle-preview.service.js";
 import { logger } from "../../logger.js";
 import {
   resolveGitHubRepoEnvironment,
@@ -35,6 +37,7 @@ export class PlatformDataService {
     store?: PlatformSyncStore,
     private readonly odooDevopsBranchesService?: Pick<OdooDevopsBranchesService, "getOrStartRefresh">,
     private readonly larkTicketPeopleDeps: LarkTicketPeopleDeps = {},
+    private readonly meeglePreviewDeps: MeeglePreviewDeps = {},
   ) {
     this.store = store;
   }
@@ -130,6 +133,19 @@ export class PlatformDataService {
       sprintDetails,
       sprintWorkitems: await this.attachMeegleRelations(sprintWorkitems),
     };
+  }
+
+  async getMeegleWorkitemPreview(query: MeeglePreviewQuery, masterUserId: string, actionRunId: string) {
+    const { projectKey, workItemTypeKey, workItemId } = query;
+    if (isMeegleSprintType(workItemTypeKey)) return undefined;
+    const [row] = await this.syncStore.getMeegleWorkitemsForCleaning([{ projectKey, workItemTypeKey, workItemId }]);
+    if (!row || meegleWorkitemIdentity(row) !== meegleWorkitemIdentity(query)) return undefined;
+    const { sourcePayload, ...item } = row;
+    const [[summary], detail] = await Promise.all([
+      this.attachMeegleRelations([item]),
+      readMeeglePreview(query, sourcePayload, masterUserId, actionRunId, this.meeglePreviewDeps),
+    ]);
+    return detail ? { ...summary, detail } : undefined;
   }
 
   async getGitHubPullRequestPreview(ref: GitHubPullRequestSyncRef) {

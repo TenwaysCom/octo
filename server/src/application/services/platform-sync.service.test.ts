@@ -170,6 +170,10 @@ describe("PlatformSyncService", () => {
       "field_00f541",
       "start_time",
       "finish_time",
+      "description",
+      "field_e8ad0a",
+      "field_e67b43",
+      "field_44d048",
     ]);
   });
 
@@ -431,6 +435,10 @@ describe("PlatformSyncService", () => {
       "field_00f541",
       "start_time",
       "finish_time",
+      "description",
+      "field_e8ad0a",
+      "field_e67b43",
+      "field_44d048",
     ]);
     expect(store.meegle).toHaveLength(1);
     expect(store.meegle[0]?.workitem.assignee).toBe("MQL Current Owner");
@@ -514,6 +522,7 @@ describe("PlatformSyncService", () => {
       "field_7c2f56",
       "start_time",
       "finish_time",
+      "description",
     ]);
   });
 
@@ -572,6 +581,8 @@ describe("PlatformSyncService", () => {
       "field_26ef68",
       "start_time",
       "finish_time",
+      "description",
+      "field_e8ad0a",
     ]);
     expect(store.meegleMappings).toEqual(expect.arrayContaining([
       expect.objectContaining({ kind: "workitem_type", sourceKey: "production_bug", displayValue: "Production Bug" }),

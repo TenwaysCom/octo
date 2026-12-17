@@ -10,6 +10,8 @@ import { getSharedMeegleTokenStore } from "../../adapters/postgres/meegle-token-
 
 export interface MeegleClientFactoryDeps {
   tokenStore?: MeegleTokenStore;
+  timeoutMs?: number;
+  maxRateLimitRetries?: number;
 }
 
 export interface MeegleClientConfig {
@@ -44,7 +46,8 @@ export async function createMeegleClient(
     userToken: storedToken.userToken,
     userKey: storedToken.meegleUserKey,
     baseUrl: storedToken.baseUrl,
-  });
+    timeout: deps.timeoutMs,
+  }, { maxRateLimitRetries: deps.maxRateLimitRetries });
 }
 
 /**

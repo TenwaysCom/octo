@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { ZodError } from "zod";
 import { PlatformDataService, type PlatformDataKind } from "../../application/services/platform-data.service.js";
 import {
@@ -17,6 +18,8 @@ import {
   meeglePullRequestCandidatesQuerySchema,
   meeglePullRequestCandidatesResponseSchema,
   meegleSprintHistoryResponseSchema,
+  meegleWorkitemPreviewQuerySchema,
+  meegleWorkitemPreviewResponseSchema,
   parsePlatformDataListResponse,
   platformDataListQuerySchema,
 } from "./platform-data.dto.js";
@@ -207,6 +210,38 @@ export function createWebMeegleSprintHistoryController(deps: {
         statusCode: 500,
         body: { ok: false as const, error: { errorCode: "MEEGLE_SPRINT_HISTORY_READ_FAILED", errorMessage: "无法读取 Sprint 历史。" } },
       };
+    }
+  };
+}
+
+export function createWebMeegleWorkitemPreviewController(deps: {
+  service?: Pick<PlatformDataService, "getMeegleWorkitemPreview">;
+  ensureSession?: (sessionToken: string | undefined) => Promise<WebSessionResult>;
+} = {}) {
+  const service = deps.service ?? new PlatformDataService();
+  const ensureSession = deps.ensureSession ?? resolveLarkWebSessionIdentity;
+
+  return async function getWebMeegleWorkitemPreview(input: { cookieHeader: string | undefined; query: unknown }) {
+    const actionRunId = randomUUID();
+    const failure = (statusCode: number, stage: string, errorCode: string, errorMessage: string) => ({
+      statusCode, body: { ok: false as const, error: {
+        layer: "server", module: "meegle-workitem-preview", stage, errorCode, errorMessage, actionRunId,
+      } },
+    });
+    const session = await ensureSession(readCookie(input.cookieHeader, WEB_SESSION_COOKIE_NAME));
+    if (!session.ok) return failure(401, "server.auth", session.errorCode, session.errorMessage);
+    if (!getWebWorkspaceAccess(session.role).platformLists) {
+      return failure(403, "server.auth", "WORKSPACE_ACCESS_DENIED", "当前角色无权查看平台列表。");
+    }
+    const query = meegleWorkitemPreviewQuerySchema.safeParse(input.query);
+    if (!query.success) return failure(400, "server.validation", "INVALID_REQUEST", "无效的 Meegle 工作项参数。");
+    try {
+      const preview = await service.getMeegleWorkitemPreview(query.data, session.masterUserId, actionRunId);
+      if (!preview) return failure(404, "server.lookup", "MEEGLE_WORKITEM_NOT_FOUND", "未找到 Meegle 工作项。");
+      const data = meegleWorkitemPreviewResponseSchema.parse(preview);
+      return { statusCode: 200, body: { ok: true as const, actionRunId, data } };
+    } catch {
+      return failure(500, "server.workflow", "MEEGLE_WORKITEM_PREVIEW_FAILED", "无法读取 Meegle 工作项。");
     }
   };
 }
