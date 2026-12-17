@@ -111,6 +111,7 @@ describe("api auth middleware", () => {
       "/api/web/platform-data/search",
       "/api/web/platform-data/lark-ticket-filter-options",
       "/api/web/platform-data/meegle-workitems",
+      "/api/web/platform-data/meegle-workitem-preview",
       "/api/web/platform-data/github-pull-requests",
       "/api/web/platform-data/github-pull-request-preview",
       "/api/web/meegle-sprints",

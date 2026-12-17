@@ -60,6 +60,7 @@ describe("index routes", () => {
         "GET /api/web/platform-data/search",
         "GET /api/web/platform-data/lark-ticket-filter-options",
         "GET /api/web/platform-data/meegle-workitems",
+        "GET /api/web/platform-data/meegle-workitem-preview",
         "GET /api/web/meegle-workitems/pull-request-candidates",
         "POST /api/web/meegle-workitems/link-pull-request",
         "GET /api/web/platform-data/github-pull-requests",

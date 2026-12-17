@@ -34,6 +34,7 @@ import { LARK_TICKET_FIELD_CANDIDATES, LARK_TICKET_TITLE_FIELD_CANDIDATES } from
 import { buildAuthenticatedLarkClient } from "./lark-auth-client.factory.js";
 import { logger } from "../../logger.js";
 import { isMeegleProductionBugType, isMeegleSprintType } from "../../domain/meegle-workitem-types.js";
+import { getMeeglePreviewFieldKeys } from "./meegle-preview-fields.js";
 import { buildMeegleSprintSnapshot, getMeegleSprintDetailFieldKeys } from "./meegle-sprint-snapshot.js";
 import { buildInferredCurrentMembership } from "../../domain/meegle-sprint-membership.js";
 import { extractMeegleWorkitemRoleMembers } from "../../domain/meegle-workitem-role-members.js";
@@ -107,6 +108,7 @@ export class PlatformSyncService {
         ...getMeegleCleaningFieldKeys(request.workItemTypeKey),
         ...getMeegleWorkitemLifecycleFieldKeys(request.workItemTypeKey),
         ...getMeegleSprintDetailFieldKeys(request.workItemTypeKey),
+        ...getMeeglePreviewFieldKeys(request.workItemTypeKey),
       ])],
     );
     const workitem = workitems[0];
@@ -756,6 +758,7 @@ export class PlatformSyncService {
             ...getMeegleCleaningFieldKeys(workItemTypeKey),
             ...getMeegleWorkitemLifecycleFieldKeys(workItemTypeKey),
             ...getMeegleSprintDetailFieldKeys(workItemTypeKey),
+            ...getMeeglePreviewFieldKeys(workItemTypeKey),
           ])],
         );
         for (const workitem of detailed) {
