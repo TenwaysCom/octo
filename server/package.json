@@ -11,6 +11,7 @@
     "db:sync-user-tokens": "node dist/scripts/sync-user-tokens.js",
     "lark:contacts:sync": "tsx ./src/scripts/sync-lark-contacts.ts",
     "platform:sync": "tsx ./src/scripts/platform-sync.ts",
+    "platform:approvals": "tsx ./src/scripts/lark-approvals.ts",
     "platform:sync:worker": "node ./dist/scripts/platform-sync-worker.js",
     "platform:sync:worker:dev": "tsx ./src/scripts/platform-sync-worker.ts",
     "platform:create-lark-thread-ticket": "tsx ./src/scripts/create-lark-thread-ticket.ts",

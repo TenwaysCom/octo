@@ -74,6 +74,27 @@ export const requesterProfilesTaskSchema = z.object({
   tableId: z.string().trim().min(1),
 }).strict();
 
+const sourceId = z.string().trim().min(1).max(200);
+export const larkApprovalTaskSchema = z.object({
+  enabled: z.boolean().default(false),
+  intervalMinutes: z.number().int().min(1).max(1440).default(10),
+  tenantKey: sourceId,
+  approvalCode: sourceId,
+  startAt: z.iso.datetime({ offset: true }),
+  historyBefore: z.iso.datetime({ offset: true }).optional(),
+  tickets: z.object({ baseId: sourceId, tableId: sourceId }).strict().optional(),
+  meegle: z.array(z.object({ projectKey: sourceId, workItemTypeKeys: z.array(sourceId).min(1) }).strict()).default([]),
+  readers: z.array(z.object({
+    masterUserId: sourceId,
+    sources: z.array(z.enum(["lark-approval", "lark-ticket", "meegle-workitem"])).min(1),
+    fields: z.array(z.enum(["form", "people", "opinions", "comments"])).default([]),
+    attachments: z.array(z.enum(["form", "timeline", "comment"])).default([]),
+    aiAllowedFields: z.array(sourceId).default([]),
+  }).strict()).default([]),
+}).strict().refine(task => new Set(task.readers.map(r => r.masterUserId)).size === task.readers.length,
+  "Each approval reader must have a single grant");
+export type LarkApprovalTask = z.infer<typeof larkApprovalTaskSchema>;
+
 const platformSyncSchedulerSchema = z.object({
   enabled: z.boolean().default(false),
   pollIntervalSeconds: z.number().int().min(5).max(300).default(30),
@@ -92,6 +113,7 @@ const platformSyncSchedulerSchema = z.object({
     requesterProfiles: requesterProfilesTaskSchema.optional(),
     larkThreadTickets: larkThreadTicketsTaskSchema.optional(),
     larkTicketDoneReaction: larkTicketDoneReactionTaskSchema.optional(),
+    larkApprovals: larkApprovalTaskSchema.optional(),
     odooSh: odooShTaskSchema.optional(),
     messageDelivery: messageDeliveryTaskSchema.optional(),
   }).default({
@@ -134,11 +156,20 @@ const platformSyncConfigSchema = z.object({
   })).default([]),
   scheduler: platformSyncSchedulerSchema,
 }).superRefine((value, context) => {
-  if (value.meegle.length + value.github.length + value.larkBase.length === 0) {
+  const approvals = value.scheduler.tasks.larkApprovals;
+  if (value.meegle.length + value.github.length + value.larkBase.length === 0 && !approvals) {
     context.addIssue({
       code: "custom",
       message: "At least one Meegle, GitHub, or Lark Base target is required",
     });
+  }
+  if (approvals?.tickets && !value.larkBase.some(t =>
+    t.baseId === approvals.tickets!.baseId && t.tableId === approvals.tickets!.tableId)) {
+    context.addIssue({ code: "custom", message: "Approval tickets require a configured Lark Base target" });
+  }
+  if (approvals?.meegle.some(m => !value.meegle.some(t =>
+    t.projectKey === m.projectKey && m.workItemTypeKeys.every(k => !t.workItemTypeKeys || t.workItemTypeKeys.includes(k))))) {
+    context.addIssue({ code: "custom", message: "Approval work items require a configured Meegle scope" });
   }
   const requesterProfiles = value.scheduler.tasks.requesterProfiles;
   if (requesterProfiles && !value.larkBase.some(target => target.baseId === requesterProfiles.baseId && target.tableId === requesterProfiles.tableId)) {
@@ -193,6 +224,12 @@ export async function readPlatformSyncSchedulerConfig(path = process.env.PLATFOR
     throw error;
   }
   return z.object({ scheduler: platformSyncSchedulerSchema }).parse(JSON.parse(source)).scheduler;
+}
+
+export function resolveLarkApprovalTask(scheduler: PlatformSyncConfig["scheduler"]) {
+  const task = scheduler.tasks.larkApprovals;
+  // A disabled listener still supports authenticated reads and explicit sync commands.
+  return task && { ...task, enabled: scheduler.enabled && task.enabled };
 }
 
 export function resolveBackgroundTaskConfig(scheduler: PlatformSyncConfig["scheduler"]) {

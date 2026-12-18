@@ -2,6 +2,34 @@
 
 Record concise compiler/runtime errors, failed commands, wrong assumptions, and their verified fixes here. Redact secrets, cookies, tokens, and sensitive payloads.
 
+## [ERR-20261218-002] lark-sdk-websocket-cache-timer
+
+**Error**　`@larksuiteoapi/node-sdk` 1.64.0 的 `WSClient` 构造时为缓存创建 10 秒循环定时器，关闭连接后仍会阻止进程退出。反复创建客户端会累积定时器。
+
+**Fix**　在适配器内仅跟踪构造期间创建的缓存定时器，失败和关闭时清理。升级 SDK 后重新运行 `approval-events.test.ts`，核对进程活跃定时器数量与其他任务的定时器。
+
+**Error**　同一版本在握手超时后先移除错误监听再终止连接，触发未捕获的 `WebSocket was closed before the connection was established`，影响共享 Worker。
+
+**Fix**　在独立 HTTPS Agent 上限时取消握手请求，保留 SDK 对连接错误的处理。用挂起的模拟握手核对超时、重连与关闭。
+
+source: [审批同步与跨单据只读查询](../docs/tasks/platform-data/2026-12-17-lark-approval-integration.md)
+
+## [ERR-20261218-001] approval-task-start-time-is-not-change-time
+
+**Error**　`approval/v4/tasks/search` 按任务开始时间查询会漏掉窗口前创建、窗口内完成的节点。返回的 `update_time` 可能为 `0`。
+
+**Fix**　手工校准时比对实例状态、结束时间和完整待办集合，结合窗口内新增任务。按实例与节点起止时间及流程动作时间核对变化，排除独立留言和本地同步时间。
+
+source: [审批同步与跨单据只读查询](../docs/tasks/platform-data/2026-12-17-lark-approval-integration.md)
+
+## [ERR-20261217-001] meegle-batch-get-missing-results
+
+**Error**　`meegle workitem +batch-get` 成功退出时，部分 ID 仍可能缺少详情。只遍历返回的记录会把补查缺页误判为没有反向关联。
+
+**Fix**　按项目和类型对比请求与响应 ID，避免多批叠加并发。只重试漏项。仍有缺口时保留已有历史，单列不完整状态。
+
+source: [审批同步与跨单据只读查询](../docs/tasks/platform-data/2026-12-17-lark-approval-integration.md)
+
 ## [ERR-20261121-KCS] skipped-result-rejected-by-producer-schema
 
 **Error:** Guide 将证据不足结果改为 `record=false` 加 `reason`/`markdown` 后，Octo CLI 的严格 schema 仍只允许 `record`，生成被拒绝。只让模拟 CLI 回传新结构的消费者测试无法发现生产者协议不匹配。

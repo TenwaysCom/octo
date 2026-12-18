@@ -25,6 +25,8 @@ const DEFAULT_EXEMPT_PATHS = new Set([
   "/api/web/ssh-public-keys",
   "/api/web/lark-ticket-eval-samples",
   "/api/web/platform-data/lark-tickets",
+  "/api/web/platform-data/lark-approvals",
+  "/api/web/platform-data/related-objects/query",
   "/api/web/platform-data/search",
   "/api/web/platform-data/lark-ticket-filter-options",
   "/api/web/platform-data/meegle-workitems",
@@ -82,7 +84,9 @@ function upsertMasterUserId(
 
 export function createApiAuthMiddleware(exemptPaths: ReadonlySet<string> = DEFAULT_EXEMPT_PATHS) {
   return (req: Request, res: Response, next: NextFunction) => {
-    if (req.method === "OPTIONS" || !req.path.startsWith("/api/") || exemptPaths.has(req.path) || req.path.startsWith("/api/web/platform-sync-sources/") || req.path.startsWith("/api/web/lark-tickets/") || req.path.startsWith("/api/web/requester-profiles/") || req.path.startsWith("/api/web/lark-ticket-eval-samples/") || req.path.startsWith("/api/web/meegle-sprints/")) {
+    if (req.method === "OPTIONS" || !req.path.startsWith("/api/") || exemptPaths.has(req.path)
+      || req.path.startsWith("/api/web/platform-data/lark-approvals/")
+      || req.path.startsWith("/api/web/platform-sync-sources/") || req.path.startsWith("/api/web/lark-tickets/") || req.path.startsWith("/api/web/requester-profiles/") || req.path.startsWith("/api/web/lark-ticket-eval-samples/") || req.path.startsWith("/api/web/meegle-sprints/")) {
       next();
       return;
     }

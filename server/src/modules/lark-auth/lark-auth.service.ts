@@ -924,7 +924,7 @@ async function resolveLarkWebSession(
   sessionToken: string | undefined,
   overrides?: Partial<LarkAuthServiceDeps>,
 ): Promise<
-  | { ok: true; masterUserId: string; baseUrl: string; identityVerified: boolean; role?: string; meegleUserKey?: string; user: LarkWebAuthUser }
+  | { ok: true; masterUserId: string; baseUrl: string; identityVerified: boolean; tenantKey?: string; role?: string; meegleUserKey?: string; user: LarkWebAuthUser }
   | { ok: false; errorCode: string; errorMessage: string }
 > {
   if (!sessionToken) {
@@ -947,6 +947,7 @@ async function resolveLarkWebSession(
     masterUserId: session.masterUserId,
     baseUrl: session.baseUrl,
     identityVerified: sessionToken.startsWith(VERIFIED_WEB_SESSION_PREFIX),
+    tenantKey: user.larkTenantKey ?? undefined,
     role: user.role ?? undefined,
     meegleUserKey: user.meegleUserKey ?? undefined,
     user: {
@@ -972,7 +973,7 @@ export async function ensureLarkWebSession(
 export async function resolveLarkWebSessionIdentity(
   sessionToken: string | undefined,
   overrides?: Partial<LarkAuthServiceDeps>,
-): Promise<{ ok: true; masterUserId: string; baseUrl: string; role?: string; meegleUserKey?: string; user: LarkWebAuthUser } | { ok: false; errorCode: string; errorMessage: string }> {
+): Promise<{ ok: true; masterUserId: string; baseUrl: string; tenantKey?: string; role?: string; meegleUserKey?: string; user: LarkWebAuthUser } | { ok: false; errorCode: string; errorMessage: string }> {
   return resolveLarkWebSession(sessionToken, overrides);
 }
 

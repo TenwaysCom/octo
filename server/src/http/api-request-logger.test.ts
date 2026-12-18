@@ -28,6 +28,20 @@ describe("api-request-logger", () => {
     mockError.mockClear();
   });
 
+  it("never inspects approval file bytes or logs instance IDs, provider scope or query strings", () => {
+    const path = "/api/web/platform-data/lark-approvals/private/attachments/file";
+    const req = { method: "GET", path, originalUrl: path + "?q=secret", headers: {}, query: { q: "secret" } } as Partial<Request> as Request;
+    const res = new EventEmitter() as Response & EventEmitter;
+    res.statusCode = 200;
+    res.json = vi.fn() as unknown as Response["json"];
+    res.send = vi.fn() as unknown as Response["send"];
+    createApiRequestLogger()(req, res, vi.fn());
+    res.send(new Proxy(Buffer.alloc(16), { ownKeys: () => { throw new Error("inspected binary"); } }));
+    res.emit("finish");
+    expect(mockInfo).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(mockInfo.mock.calls)).not.toMatch(/secret|private|attachments/);
+  });
+
   it("logs request start and finish with timestamp and sanitized payload", () => {
     const middleware = createApiRequestLogger();
     const req = {

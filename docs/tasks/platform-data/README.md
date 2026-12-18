@@ -1,5 +1,7 @@
 # Platform Data Tasks
 
+- [审批同步与跨单据只读查询](2026-12-17-lark-approval-integration.md) — in_progress，Server 实现及隔离验证已完成，待工作台联合验收。未部署。
+
 - [Meegle 单项引用资料](2026-12-17-meegle-workitem-preview.md) — done，DSH 按需引用工作项详情已做本地验证，未部署。
 
 - [Ticket 合并自动保存与提交恢复](2026-11-06-lark-ticket-batched-autosave.md) — done；六属性 1 秒合并、持久提交与冲突/超时恢复完成，Server/FE 及合成浏览器通过；未部署。

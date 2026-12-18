@@ -1,6 +1,22 @@
 import type { Generated } from "kysely";
+import type { ApprovalEvent } from "../../domain/lark-approval.js";
 
 export interface DatabaseSchema {
+  lark_approval_events: {
+    tenant_key: string; approval_code: string; event_id: string; instance_code: string;
+    event_type: ApprovalEvent["eventType"]; event_time: string; status: string; task_id: string | null;
+    received_at: string; available_at: string; processed_at: string | null;
+    retry_count: Generated<number>; last_error_code: string | null;
+  };
+  lark_approval_syncs: {
+    tenant_key: string; approval_code: string; instance_code: string;
+    status: string; started_at: string; synced_at: string;
+    summary_json: string; form_json: string; detail_json: string; raw_json: string;
+  };
+  lark_approval_history: {
+    tenant_key: string; approval_code: string; base_id: string; table_id: string;
+    cutoff: string; edges_json: string; computed_at: string;
+  };
   requester_profiles: {
     scope_key: string; requester_id: string; base_id: string; table_id: string;
     result_json: unknown; coverage_json: unknown; source_manifest_json: unknown;
@@ -508,7 +524,7 @@ export interface DatabaseSchema {
     failed: boolean | null;
     error_message: string | null;
     status: "queued" | "running" | "succeeded" | "failed" | "skipped";
-    trigger: "scheduled" | "manual" | "cli" | "retry";
+    trigger: "scheduled" | "manual" | "cli" | "retry" | "event";
     action_run_id: string;
     schedule_id: string | null;
     attempt: number;

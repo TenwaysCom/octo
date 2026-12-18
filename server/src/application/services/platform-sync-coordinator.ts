@@ -154,11 +154,11 @@ export class PlatformSyncCoordinator {
   async runExclusive<T extends PlatformSyncRunCounts>(input: {
     platform: PlatformSyncPlatform;
     scopeKey: string;
-    mode: Exclude<PlatformSyncRunMode, "incremental">;
+    mode: PlatformSyncRunMode;
     cleanAfterSync: boolean;
     trigger: PlatformSyncRunTrigger;
     actionRunId?: string;
-    execute: (context: { actionRunId: string; runId: string; startedAt: string }) => Promise<T>;
+    execute: (context: { actionRunId: string; runId: string; startedAt: string; isOwner: () => Promise<boolean> }) => Promise<T>;
   }): Promise<T & { runId: string; actionRunId: string }> {
     const run = await this.deps.runStore.start({
       platform: input.platform,
@@ -192,6 +192,7 @@ export class PlatformSyncCoordinator {
         actionRunId: run.actionRunId,
         runId: run.runId,
         startedAt: run.startedAt,
+        isOwner: () => this.deps.leaseStore.isOwner(lease),
       });
       if (!await this.deps.leaseStore.isOwner(lease)) {
         throw new PlatformSyncCoordinatorError(
