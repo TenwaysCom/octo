@@ -46,6 +46,22 @@ function sourceFixture() {
   return { bundle: { ...value.bundle, subjects: [{ ...subject, ticketIndex }] }, snapshot: { ...value.snapshot, sourceFingerprints }, analysis: { ...value.analysis, ticketIndex: structuredClone(ticketIndex) }, rawTickets }
 }
 
+it('rejects offline needs inferred from someone else and more than three claims per kind', () => {
+  const value = fixture()
+  const subject = value.bundle.subjects[0]!
+  subject.input.evidence[1]!.role = 'other'
+  subject.evidenceIndex[1]!.role = 'other'
+  const claim = value.analysis.traits.claims[0]!
+  claim.kind = 'needs'
+  claim.basis = 'explicit'
+  align(value)
+  expect(() => build(value)).toThrow(/PROFILE_ROLE_UNVERIFIED/)
+
+  const excessive = fixture()
+  excessive.analysis.traits.claims = Array.from({ length: 4 }, (_, index) => ({ ...claim, id: 'C' + (index + 1), statement: '具体观察' + index }))
+  expect(() => build(excessive)).toThrow(/PROFILE_OUTPUT_SCHEMA_INVALID/)
+})
+
 it('single-person publication retains exact originals and all source fingerprints without storing Ticket bodies', () => {
   const value = fixture()
   const artifact = build(value)

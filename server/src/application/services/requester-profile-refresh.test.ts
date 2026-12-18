@@ -38,7 +38,6 @@ function store() {
     async saveSuccess(value: SaveRequesterProfile) { values.set(value.requesterId, value); updates.set(value.requesterId, { status: "succeeded", attemptedAt: value.attemptedAt, errorCode: null }); if (value.scheduledPeriod) scheduled.set(value.requesterId, value.scheduledPeriod); return true; },
     async saveRejectedClaims(value: SaveRejectedRequesterProfile) { rejected.set(value.requesterId, value); const previous = values.get(value.requesterId); if (previous) values.set(value.requesterId, { ...previous, result: { ...previous.result, failedClaims: value.failedClaims } }); updates.set(value.requesterId, { status: "failed", attemptedAt: value.attemptedAt, errorCode: "PROFILE_CLAIM_VALIDATION_FAILED" }); if (value.scheduledPeriod) scheduled.set(value.requesterId, value.scheduledPeriod); return true; },
     async saveFailure(value: { requesterId: string; attemptedAt: string; errorCode: string }) { updates.set(value.requesterId, { status: "failed", attemptedAt: value.attemptedAt, errorCode: value.errorCode }); return true; },
-    async invalidate(value: { requesterId: string; attemptedAt: string; errorCode: string }) { values.delete(value.requesterId); updates.set(value.requesterId, { status: "failed", attemptedAt: value.attemptedAt, errorCode: value.errorCode }); return true; },
     async markSelectedPeriod(value: { period: string; requesterIds: string[] }) { selections.set(value.period, value.requesterIds); }, async getSelectedRequesterIds(_: string, period: string) { return selections.get(period) ?? []; },
   };
 }
@@ -76,7 +75,7 @@ it("reuses unchanged results and real generation time without new model calls", 
   expect((await refreshRequesterProfiles(f.deps, { apply: true, model: true })).unchanged).toBe(2);
   expect(f.calls()).toBe(2); expect(f.deps.store.values.get("ou_b")?.generatedAt).toBe(generatedAt);
 });
-it("freezes monthly membership and keeps completed month markers after source invalidation", async () => {
+it("freezes monthly membership and keeps completed month markers when a saved profile is missing", async () => {
   const f = await fixture(); const options = { apply: true, model: true, scheduledPeriodStart: "2026-11-30T17:00:00Z" };
   await refreshRequesterProfiles(f.deps, options);
   expect(f.deps.store.selections.get("2026-12")).toEqual(["ou_a", "ou_b"]);
@@ -85,7 +84,7 @@ it("freezes monthly membership and keeps completed month markers after source in
   const result = await refreshRequesterProfiles(f.deps, options);
   expect(result.skipped).toBe(2); expect(f.calls()).toBe(2); expect(f.deps.store.values.has("ou_new")).toBe(false);
 });
-it("a fresh month can regenerate a prior invalidated result and select its own Top20", async () => {
+it("a fresh month can regenerate a missing result and select its own Top20", async () => {
   const f = await fixture(); await refreshRequesterProfiles(f.deps, { apply: true, model: true, scheduledPeriodStart: "2026-10-31T17:00:00Z" });
   f.deps.store.values.delete("ou_b");
   const result = await refreshRequesterProfiles(f.deps, { apply: true, model: true, scheduledPeriodStart: "2026-11-30T17:00:00Z" });
@@ -105,8 +104,9 @@ it("visible limitations distinguish verified gaps from unknown completeness", ()
   expect(requesterProfileLimitations(subject).join()).toContain("尚未同步完整");
 });
 
-it("rechecks unchanged candidates and immediately hides a known changed old source", async () => {
+it("rejects stale reuse without discarding the last successful profile", async () => {
   const f = await fixture(); await refreshRequesterProfiles(f.deps, { apply: true, model: true });
+  const previous = f.deps.store.values.get("ou_a");
   f.deps.readSnapshot = async (id?: string) => {
     const value = snapshot(id ? [id] : undefined);
     if (id === "ou_a") value.bundle.subjects[0].ticketIndex![0].sourceFingerprint = "changed-after-initial-snapshot";
@@ -114,15 +114,50 @@ it("rechecks unchanged candidates and immediately hides a known changed old sour
   };
   const result = await refreshRequesterProfiles(f.deps, { apply: true, model: true, scheduledPeriodStart: "2026-11-30T17:00:00Z" });
   expect(result.failed).toBe(1); expect(result.unchanged).toBe(1);
-  expect(f.deps.store.values.has("ou_a")).toBe(false);
+  expect(result.errors[0].errorCode).toBe("PROFILE_SOURCE_CHANGED");
+  expect(f.deps.store.values.get("ou_a")).toEqual(previous);
   expect(f.deps.store.scheduled.has("ou_a")).toBe(false);
   expect(f.calls()).toBe(2);
+});
+
+it.each(["source_read", "source_recheck"])("retains the snapshot if the requester disappears during %s", async stage => {
+  const f = await fixture();
+  const options = { apply: true, model: true, requesterId: "ou_a" };
+  await refreshRequesterProfiles(f.deps, options);
+  const previous = f.deps.store.values.get("ou_a");
+  let reads = 0;
+  f.deps.readSnapshot = async () => {
+    if (stage === "source_read" || reads++ > 0) throw Object.assign(new Error("EXPORT_REQUESTER_NOT_FOUND"), { code: "EXPORT_REQUESTER_NOT_FOUND" });
+    return snapshot(["ou_a"], " updated");
+  };
+  if (stage === "source_read") {
+    await expect(refreshRequesterProfiles(f.deps, options)).rejects.toThrow("EXPORT_REQUESTER_NOT_FOUND");
+  } else {
+    expect((await refreshRequesterProfiles(f.deps, options)).failed).toBe(1);
+  }
+  expect(f.deps.store.values.get("ou_a")).toEqual(previous);
+  f.deps.readSnapshot = async () => snapshot(["ou_a"], " updated");
+  expect((await refreshRequesterProfiles(f.deps, options)).succeeded).toBe(1);
+  expect(f.deps.store.values.get("ou_a")?.inputFingerprint).not.toEqual(previous?.inputFingerprint);
+});
+
+it("keeps a frozen monthly requester's saved profile when their tickets are no longer assigned", async () => {
+  const f = await fixture();
+  await refreshRequesterProfiles(f.deps, { requesterId: "ou_a", apply: true, model: true });
+  const previous = f.deps.store.values.get("ou_a");
+  f.deps.store.selections.set("2026-12", ["ou_a"]);
+  f.deps.readSnapshot = async () => { throw Object.assign(new Error("EXPORT_REQUESTER_NOT_FOUND"), { code: "EXPORT_REQUESTER_NOT_FOUND" }); };
+  const result = await refreshRequesterProfiles(f.deps, { apply: true, model: true, scheduledPeriodStart: "2026-11-30T17:00:00Z" });
+  expect(result.errors).toEqual([{ requesterId: "ou_a", stage: "source_read", errorCode: "EXPORT_REQUESTER_NOT_FOUND" }]);
+  expect(f.deps.store.values.get("ou_a")).toEqual(previous);
+  expect(f.deps.store.updates.get("ou_a")).toMatchObject({ status: "failed", errorCode: "EXPORT_REQUESTER_NOT_FOUND" });
+  expect(f.calls()).toBe(1);
 });
 
 it("isolates a provider failure and preserves the prior valid record", async () => {
   const f = await fixture(); await refreshRequesterProfiles(f.deps, { apply: true, model: true });
   const previous = f.deps.store.values.get("ou_a");
-  f.deps.runtime.runtimeFingerprint = "changed-generation-config";
+  f.deps.readSnapshot = async (id?: string) => snapshot(id ? [id] : undefined, " updated source");
   const complete = f.deps.runtime.client.createJsonCompletion;
   let attempts = 0;
   f.deps.runtime.client.createJsonCompletion = request => {
@@ -373,14 +408,16 @@ it("quarantines an all-invalid response while retaining the previous successful 
   expect(f.deps.store.rejected.has("ou_a")).toBe(true);
 });
 
-it("keeps all-invalid first attempts hidden and never restores a source-invalidated prior profile", async () => {
+it("keeps all-invalid first attempts hidden and retains prior profiles across source changes", async () => {
   const f = await fixture();
   await refreshRequesterProfiles(f.deps, { requesterId: "ou_a", apply: true, model: true });
+  const previous = f.deps.store.values.get("ou_a");
   f.deps.readSnapshot = async (id?: string) => snapshot(id ? [id] : undefined, " updated source");
   f.deps.runtime.client.createJsonCompletion = vi.fn().mockResolvedValue({ model: "synthetic-model", content: JSON.stringify({ claims: [syntheticClaim({ evidenceIds: ["T1.M999"] })] }) });
   const result = await refreshRequesterProfiles(f.deps, { apply: true, model: true });
   expect(result).toMatchObject({ partial: 2, failed: 0, acceptedClaims: 0, rejectedClaims: 2 });
-  expect(f.deps.store.values.size).toBe(0);
+  expect(f.deps.store.values.get("ou_a")).toEqual({ ...previous, result: { ...previous?.result, failedClaims: expect.any(Array) } });
+  expect(f.deps.store.values.has("ou_b")).toBe(false);
   expect(f.deps.store.rejected.size).toBe(2);
 });
 

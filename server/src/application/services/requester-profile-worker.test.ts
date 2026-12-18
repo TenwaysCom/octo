@@ -11,15 +11,13 @@ it("catches up a missed monthly start and rate limits failed attempts", () => {
   expect(shouldRefreshRequesterProfile(now, start, { status: "failed", attemptedAt: "2026-12-15T01:30:00Z", errorCode: "PROVIDER_TIMEOUT" })).toBe(false);
   expect(shouldRefreshRequesterProfile(now, start, { status: "failed", attemptedAt: "2026-12-15T00:00:00Z", errorCode: "PROVIDER_TIMEOUT" })).toBe(true);
 });
-it("maintains stored sources without running generation when the task is disabled", async () => {
-  let checks = 0, generations = 0;
-  await new RequesterProfileWorker({ enabled: false, maintain: async () => { checks++; }, refresh: async () => { generations++; }, onError: () => undefined }).tick();
-  expect(checks).toBe(1); expect(generations).toBe(0);
-});
-it("does not generate before the monthly start but continues source maintenance", async () => {
-  let checks = 0, period: string | undefined;
-  const deps = { enabled: true, maintain: async () => { checks++; }, refresh: async (value: string) => { period = value; }, onError: () => undefined, now: () => new Date("2026-11-30T16:59:00Z") };
-  await new RequesterProfileWorker(deps).tick(); expect(period).toBeUndefined();
-  deps.now = () => new Date("2026-11-30T17:00:00Z");
-  await new RequesterProfileWorker(deps).tick(); expect(period).toBe("2026-11-30T17:00:00.000Z"); expect(checks).toBe(2);
+it("stays idle before the monthly start and refreshes as soon as it is due", async () => {
+  const refresh = vi.fn();
+  let now = new Date("2026-11-30T16:59:00Z");
+  const worker = new RequesterProfileWorker({ refresh, onError: vi.fn(), now: () => now });
+  await worker.tick();
+  expect(refresh).not.toHaveBeenCalled();
+  now = new Date("2026-11-30T17:00:00Z");
+  await worker.tick();
+  expect(refresh).toHaveBeenCalledExactlyOnceWith("2026-11-30T17:00:00.000Z");
 });

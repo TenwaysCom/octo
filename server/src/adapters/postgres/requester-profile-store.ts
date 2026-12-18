@@ -90,25 +90,9 @@ export class PostgresRequesterProfileStore {
     return row?.input_fingerprint ?? undefined;
   }
 
-  async listCurrentRequesterIds(scopeKey: string): Promise<string[]> {
-    const rows = await this.db.selectFrom("requester_profiles").select("requester_id").where("scope_key", "=", scopeKey).where("result_json", "is not", null).where("generated_at", "is not", null).orderBy("requester_id").execute();
-    return rows.map(row => row.requester_id);
-  }
-
   async getSourceManifest(scopeKey: string, requesterId: string) {
     const row = await this.db.selectFrom("requester_profiles").select("source_manifest_json").where("scope_key", "=", scopeKey).where("requester_id", "=", requesterId).executeTakeFirst();
     return row?.source_manifest_json == null ? undefined : requesterProfileSourceManifestSchema.parse(json(row.source_manifest_json));
-  }
-
-  async invalidate(input: z.infer<typeof failureSchema>): Promise<boolean> {
-    const value = failureSchema.parse(input);
-    const row = await this.db.updateTable("requester_profiles").set({
-      result_json: null, coverage_json: null, source_manifest_json: null, input_fingerprint: null,
-      generated_at: null, source_observed_at: null, model: null, method_version: null,
-      last_update_status: "failed", last_attempted_at: value.attemptedAt, last_error_code: value.errorCode, updated_at: value.attemptedAt,
-    }).where("scope_key", "=", value.scopeKey).where("requester_id", "=", value.requesterId)
-      .where("last_attempted_at", "<=", value.attemptedAt).returning("requester_id").executeTakeFirst();
-    return row !== undefined;
   }
 
   async saveSuccess(input: SaveRequesterProfile): Promise<boolean> {
