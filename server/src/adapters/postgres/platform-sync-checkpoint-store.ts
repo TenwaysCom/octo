@@ -171,6 +171,24 @@ export class PostgresPlatformSyncCheckpointStore {
     return result.numUpdatedRows === 1n;
   }
 
+  // A page cursor must never advance the completed watermark or last success time.
+  async markProgressIfVersion(
+    checkpoint: PlatformSyncCheckpoint,
+    expectedVersion: number,
+    now = new Date().toISOString(),
+  ): Promise<boolean> {
+    const result = await this.db.updateTable("platform_sync_checkpoints").set({
+      watermark_tiebreaker: checkpoint.watermarkTiebreaker ?? null,
+      last_error: checkpoint.lastError ?? null,
+      version: sql<number>`version + 1`,
+      updated_at: now,
+    }).where("platform", "=", checkpoint.platform)
+      .where("scope_key", "=", checkpoint.scopeKey)
+      .where("version", "=", expectedVersion)
+      .executeTakeFirst();
+    return result.numUpdatedRows === 1n;
+  }
+
   async markFailure(platform: PlatformSyncPlatform, scopeKey: string, error: unknown, now = new Date().toISOString()): Promise<void> {
     const message = error instanceof Error ? error.message : String(error);
     await this.db.updateTable("platform_sync_checkpoints").set({

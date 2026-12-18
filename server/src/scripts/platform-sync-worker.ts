@@ -6,6 +6,7 @@ import { PlatformSyncService } from "../application/services/platform-sync.servi
 import { createLarkTicketShadowSummaryService } from "../application/services/lark-ticket-shadow-summary.service.js";
 import { createLarkThreadTicketIntakeRuntime } from "../application/services/lark-thread-ticket-intake.factory.js";
 import { createLarkTicketDoneReactionRuntime } from "../application/services/lark-ticket-done-reaction.factory.js";
+import { createLarkApprovalSyncRuntime } from "../application/services/lark-approval-sync.factory.js";
 import {
   buildPlatformSyncScheduleDefinitions,
   PlatformSyncWorker,
@@ -24,6 +25,7 @@ import { PostgresPlatformSyncRunStore } from "../adapters/postgres/platform-sync
 import { PostgresPlatformSyncScheduleStore } from "../adapters/postgres/platform-sync-schedule-store.js";
 import { PostgresPlatformSyncStore } from "../adapters/postgres/platform-sync-store.js";
 import { preparePostgresConnection } from "../adapters/postgres/ssh-tunnel.js";
+import { resolveLarkApprovalTask } from "../config/platform-sync-config.js";
 import { configureLarkAuthServiceDeps } from "../modules/lark-auth/lark-auth.service.js";
 import { logger } from "../logger.js";
 import {
@@ -41,6 +43,7 @@ export async function runPlatformSyncWorker(): Promise<void> {
   const connection = await preparePostgresConnection(postgresUri);
   const db = createPostgresDatabase(connection.postgresUri);
   const abortController = new AbortController();
+  let approvalEvents: Promise<void> | undefined;
   const stop = () => abortController.abort();
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
@@ -150,14 +153,21 @@ export async function runPlatformSyncWorker(): Promise<void> {
         }, "LARK_TICKET_SHADOW_SUMMARY_DISABLED_MISSING_MASTER_USER");
       }
     }
+    if (resolveLarkApprovalTask(config.scheduler)?.enabled) {
+      approvalEvents = createLarkApprovalSyncRuntime({ db, config }).startEvents(abortController.signal);
+      loops.push(approvalEvents);
+    }
     if (loops.length === 0) {
       await waitUntilAborted(abortController.signal);
       return;
     }
     await Promise.all(loops);
   } finally {
+    abortController.abort();
     process.removeListener("SIGINT", stop);
     process.removeListener("SIGTERM", stop);
+    // A sibling loop may fail while the listener is committing an event.
+    if (approvalEvents) await Promise.allSettled([approvalEvents]);
     await db.destroy();
     await connection.close();
   }

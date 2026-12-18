@@ -175,7 +175,52 @@ export async function ensureRequesterProfileSchema(db: Kysely<DatabaseSchema>): 
   await sql`ALTER TABLE requester_profiles ADD COLUMN IF NOT EXISTS last_selected_period text`.execute(db);
 }
 
+export async function ensureLarkApprovalSchema(db: Kysely<DatabaseSchema>): Promise<void> {
+  await db.schema.createTable("lark_approval_events").ifNotExists()
+    .addColumn("tenant_key", "text", c => c.notNull())
+    .addColumn("approval_code", "text", c => c.notNull())
+    .addColumn("event_id", "text", c => c.notNull())
+    .addColumn("instance_code", "text", c => c.notNull())
+    .addColumn("event_type", "text", c => c.notNull())
+    .addColumn("event_time", "text", c => c.notNull())
+    .addColumn("status", "text", c => c.notNull())
+    .addColumn("task_id", "text")
+    .addColumn("received_at", "text", c => c.notNull())
+    .addColumn("available_at", "text", c => c.notNull())
+    .addColumn("processed_at", "text")
+    .addColumn("retry_count", "integer", c => c.notNull().defaultTo(0))
+    .addColumn("last_error_code", "text")
+    .addPrimaryKeyConstraint("lark_approval_events_pk", ["tenant_key", "approval_code", "event_id"]).execute();
+  await sql`
+    CREATE INDEX IF NOT EXISTS lark_approval_events_due
+    ON lark_approval_events (tenant_key, approval_code, available_at, event_id)
+    WHERE processed_at IS NULL
+  `.execute(db);
+  await db.schema.createTable("lark_approval_syncs").ifNotExists()
+    .addColumn("tenant_key", "text", c => c.notNull())
+    .addColumn("approval_code", "text", c => c.notNull())
+    .addColumn("instance_code", "text", c => c.notNull())
+    .addColumn("status", "text", c => c.notNull())
+    .addColumn("started_at", "text", c => c.notNull())
+    .addColumn("synced_at", "text", c => c.notNull())
+    .addColumn("summary_json", "text", c => c.notNull())
+    .addColumn("form_json", "text", c => c.notNull())
+    .addColumn("detail_json", "text", c => c.notNull())
+    .addColumn("raw_json", "text", c => c.notNull())
+    .addPrimaryKeyConstraint("lark_approval_syncs_pk", ["tenant_key", "approval_code", "instance_code"]).execute();
+  await db.schema.createTable("lark_approval_history").ifNotExists()
+    .addColumn("tenant_key", "text", c => c.notNull())
+    .addColumn("approval_code", "text", c => c.notNull())
+    .addColumn("base_id", "text", c => c.notNull())
+    .addColumn("table_id", "text", c => c.notNull())
+    .addColumn("cutoff", "text", c => c.notNull())
+    .addColumn("edges_json", "text", c => c.notNull())
+    .addColumn("computed_at", "text", c => c.notNull())
+    .addPrimaryKeyConstraint("lark_approval_history_pk", ["tenant_key", "approval_code", "base_id", "table_id"]).execute();
+}
+
 export async function ensurePostgresSchema(db: Kysely<DatabaseSchema>): Promise<void> {
+  await ensureLarkApprovalSchema(db);
   await ensureRequesterProfileSchema(db);
   await db.schema.createTable("lark_ticket_field_submissions").ifNotExists()
     .addColumn("submission_id", "text", (c) => c.primaryKey())
@@ -1276,6 +1321,9 @@ function isUndefinedColumn(error: unknown, column: string): boolean {
 }
 
 export async function resetPostgresDatabase(db: Kysely<DatabaseSchema>): Promise<void> {
+  await db.schema.dropTable("lark_approval_events").ifExists().execute();
+  await db.schema.dropTable("lark_approval_history").ifExists().execute();
+  await db.schema.dropTable("lark_approval_syncs").ifExists().execute();
   await db.schema.dropTable("requester_profiles").ifExists().execute();
   await db.schema.dropTable("lark_ticket_field_submissions").ifExists().execute();
   await sql`DROP TABLE IF EXISTS lark_ticket_done_reactions`.execute(db);
