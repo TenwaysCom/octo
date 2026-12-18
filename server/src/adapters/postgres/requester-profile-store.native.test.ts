@@ -63,20 +63,20 @@ describe.skipIf(!uri)("current profile native PostgreSQL", () => {
     expect(await store.getLatestUpdate(input.scopeKey, "ou_first_selected")).toBeUndefined();
     await store.saveSuccess({ ...input, attemptedAt: "2026-12-03T00:00:00Z" });
     await store.saveFailure({ scopeKey: input.scopeKey, requesterId: "ou_first_selected", sourceScope: input.sourceScope, attemptedAt: "2026-12-03T00:00:00Z", errorCode: "MODEL_FAILED" });
-    await store.invalidate({ scopeKey: input.scopeKey, requesterId: input.requesterId, sourceScope: input.sourceScope, attemptedAt: "2026-12-04T00:00:00Z", errorCode: "SOURCE_CHANGED" });
+    await store.saveFailure({ scopeKey: input.scopeKey, requesterId: input.requesterId, sourceScope: input.sourceScope, attemptedAt: "2026-12-04T00:00:00Z", errorCode: "SOURCE_CHANGED" });
     expect(await store.getSelectedRequesterIds(input.scopeKey, "2026-12")).toEqual(["ou_first_selected", input.requesterId]);
     expect(await db.selectFrom("requester_profiles").selectAll().where("scope_key", "=", input.scopeKey).execute()).toHaveLength(2);
   });
 
-  it("preserves only the latest completed scheduled month through failures, invalidation and manual refresh", async () => {
+  it("preserves only the latest completed scheduled month through failures, source changes and manual refresh", async () => {
     const input = success();
     await store.saveSuccess({ ...input, scheduledPeriod: "2026-12" });
     expect(await store.getLastScheduledPeriod(input.scopeKey, input.requesterId)).toBe("2026-12");
     await store.saveFailure({ scopeKey: input.scopeKey, requesterId: input.requesterId, sourceScope: input.sourceScope, attemptedAt: "2026-12-02T00:00:00Z", errorCode: "MODEL_FAILED" });
     expect(await store.getLastScheduledPeriod(input.scopeKey, input.requesterId)).toBe("2026-12");
-    await store.invalidate({ scopeKey: input.scopeKey, requesterId: input.requesterId, sourceScope: input.sourceScope, attemptedAt: "2026-12-03T00:00:00Z", errorCode: "SOURCE_CHANGED" });
+    await store.saveFailure({ scopeKey: input.scopeKey, requesterId: input.requesterId, sourceScope: input.sourceScope, attemptedAt: "2026-12-03T00:00:00Z", errorCode: "SOURCE_CHANGED" });
     expect(await store.getLastScheduledPeriod(input.scopeKey, input.requesterId)).toBe("2026-12");
-    expect(await store.getCurrent(input.scopeKey, input.requesterId)).toBeUndefined();
+    expect(await store.getCurrent(input.scopeKey, input.requesterId)).toMatchObject({ claims: input.result.claims });
     await store.saveSuccess({ ...input, attemptedAt: "2026-12-04T00:00:00Z" });
     expect(await store.getLastScheduledPeriod(input.scopeKey, input.requesterId)).toBe("2026-12");
     await store.saveSuccess({ ...input, attemptedAt: "2027-01-01T00:00:00Z", scheduledPeriod: "2027-01" });
@@ -84,13 +84,13 @@ describe.skipIf(!uri)("current profile native PostgreSQL", () => {
     expect(await db.selectFrom("requester_profiles").selectAll().where("scope_key", "=", input.scopeKey).execute()).toHaveLength(1);
   });
 
-  it("source invalidation prevents a prior completion restoring revoked evidence", async () => {
+  it("source loss keeps the profile and rejects an older completion", async () => {
     const input = success(); await store.saveSuccess(input);
     expect(await store.getSourceManifest(input.scopeKey, input.requesterId)).toEqual(input.sourceManifest);
-    expect(await store.invalidate({ scopeKey: input.scopeKey, requesterId: input.requesterId, sourceScope: input.sourceScope, attemptedAt: "2026-12-02T00:00:00Z", errorCode: "SOURCE_REVOKED" })).toBe(true);
-    expect(await store.getCurrent(input.scopeKey, input.requesterId)).toBeUndefined();
+    expect(await store.saveFailure({ scopeKey: input.scopeKey, requesterId: input.requesterId, sourceScope: input.sourceScope, attemptedAt: "2026-12-02T00:00:00Z", errorCode: "SOURCE_REVOKED" })).toBe(true);
+    expect(await store.getCurrent(input.scopeKey, input.requesterId)).toMatchObject({ claims: input.result.claims });
     expect(await store.saveSuccess(input)).toBe(false);
-    expect(await store.getCurrent(input.scopeKey, input.requesterId)).toBeUndefined();
+    expect(await store.getCurrent(input.scopeKey, input.requesterId)).toMatchObject({ claims: input.result.claims });
     expect(await store.getLatestUpdate(input.scopeKey, input.requesterId)).toMatchObject({ status: "failed", errorCode: "SOURCE_REVOKED" });
   });
 
@@ -112,24 +112,21 @@ describe.skipIf(!uri)("current profile native PostgreSQL", () => {
     const after = await db.selectFrom("requester_profiles").selectAll().where("scope_key", "=", input.scopeKey).executeTakeFirstOrThrow();
     expect(after).toEqual({ ...before, result_json: { ...input.result, failedClaims: rejected.failedClaims }, last_update_status: "failed", last_attempted_at: "2026-12-02T00:00:00.000Z", last_error_code: "PROFILE_CLAIM_VALIDATION_FAILED", updated_at: "2026-12-02T00:00:00.000Z", last_scheduled_period: "2026-12" });
     expect(await store.getCurrent(input.scopeKey, input.requesterId)).toMatchObject({ claims: input.result.claims, failedClaims: rejected.failedClaims, model: input.model });
-    expect(await store.listCurrentRequesterIds(input.scopeKey)).toEqual([input.requesterId]);
   });
 
-  it("stores diagnostics-only attempts privately and keeps invalidated old evidence hidden", async () => {
+  it("keeps first-time diagnostics private and retains evidence after source changes", async () => {
     const initial = success();
     expect(await store.saveRejectedClaims(rejection(initial))).toBe(true);
     expect(await store.getCurrent(initial.scopeKey, initial.requesterId)).toBeUndefined();
-    expect(await store.listCurrentRequesterIds(initial.scopeKey)).toEqual([]);
     const firstRow = await db.selectFrom("requester_profiles").selectAll().where("scope_key", "=", initial.scopeKey).executeTakeFirstOrThrow();
     expect(firstRow.result_json).toMatchObject({ schemaVersion: 1, claims: [], evidence: [], limitations: [], failedClaims: rejection(initial).failedClaims });
     expect(firstRow.generated_at).toBeNull();
     const prior = success(); await store.saveSuccess(prior);
-    await store.invalidate({ scopeKey: prior.scopeKey, requesterId: prior.requesterId, sourceScope: prior.sourceScope, attemptedAt: "2026-12-02T00:00:00Z", errorCode: "PROFILE_SOURCE_CHANGED" });
+    await store.saveFailure({ scopeKey: prior.scopeKey, requesterId: prior.requesterId, sourceScope: prior.sourceScope, attemptedAt: "2026-12-02T00:00:00Z", errorCode: "PROFILE_SOURCE_CHANGED" });
     await store.saveRejectedClaims(rejection(prior, "2026-12-03T00:00:00Z"));
-    expect(await store.getCurrent(prior.scopeKey, prior.requesterId)).toBeUndefined();
-    expect(await store.getSourceManifest(prior.scopeKey, prior.requesterId)).toBeUndefined();
-    expect(await store.getInputFingerprint(prior.scopeKey, prior.requesterId)).toBeUndefined();
-    expect(await store.listCurrentRequesterIds(prior.scopeKey)).toEqual([]);
+    expect(await store.getCurrent(prior.scopeKey, prior.requesterId)).toMatchObject({ claims: prior.result.claims });
+    expect(await store.getSourceManifest(prior.scopeKey, prior.requesterId)).toEqual(prior.sourceManifest);
+    expect(await store.getInputFingerprint(prior.scopeKey, prior.requesterId)).toBe(prior.inputFingerprint);
   });
 
   it("rejects stale quarantine updates without changing diagnostics, latest metadata, or month markers", async () => {

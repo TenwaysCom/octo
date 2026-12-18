@@ -10,11 +10,10 @@ import { PostgresRequesterProfileStore } from "../adapters/postgres/requester-pr
 import { preparePostgresConnection, readDatabaseSshConfig } from "../adapters/postgres/ssh-tunnel.js";
 import { DEFAULT_PLATFORM_SYNC_CONFIG_PATH, readPlatformSyncConfig } from "../config/platform-sync-config.js";
 import { requesterProfileDiagnostic } from "../domain/requester-profile-error.js";
-import { buildCurrentRequesterProfile, requesterProfileThreadFingerprint, semanticSnapshotFingerprint, type RequesterProfileRefreshOutcome, type RequesterProfileRefreshProgress } from "../application/services/requester-profile-refresh.js";
+import { buildCurrentRequesterProfile, semanticSnapshotFingerprint, type RequesterProfileRefreshOutcome, type RequesterProfileRefreshProgress } from "../application/services/requester-profile-refresh.js";
 import { createRequesterProfileRuntime, withRequesterProfileLock } from "../application/services/requester-profile-refresh.factory.js";
 import { requesterProfileTopSchema, REQUESTER_PROFILE_DEFAULT_MODE, requesterProfileAnalysisModeSchema } from "../domain/requester-profile.js";
 import { validateBundle, prepareRequesterProfileSubject } from "../application/services/requester-profile-analysis.js";
-import { requesterProfileTicketFingerprint, ticketKey, ticketRefSchema, ticketSchema } from "../domain/requester-profile-artifact.js";
 
 export function requesterProfileDatabaseUri(explicitEnvironment: Record<string, string> | undefined, defaultUri: string | undefined): string {
   const uri = explicitEnvironment === undefined ? defaultUri : explicitEnvironment.POSTGRES_URI || explicitEnvironment.DATABASE_URL;
@@ -71,7 +70,7 @@ export async function refreshRequesterProfilesCli(argv = process.argv.slice(2)) 
   const target = z.enum(["source", "snapshot"]).parse(values.target);
   const fileCount = [values["source-bundle"], values.snapshot, values.analysis].filter(Boolean).length;
   if (fileCount && fileCount !== 3 || fileCount && values.model) throw Object.assign(new Error("PROFILE_IMPORT_ARGUMENTS_INVALID"), { code: "PROFILE_IMPORT_ARGUMENTS_INVALID" });
-  let imported: Array<{ value: ReturnType<typeof buildCurrentRequesterProfile>; fullSubject: ReturnType<typeof validateBundle>["subjects"][number]; snapshotTickets: z.infer<typeof ticketSchema>[] }> | undefined;
+  let imported: Array<ReturnType<typeof buildCurrentRequesterProfile>> | undefined;
   if (values["source-bundle"] && values.snapshot && values.analysis) {
     const sourceRaw = await readFile(values["source-bundle"], "utf8"), bundle = validateBundle(JSON.parse(sourceRaw));
     const snapshot: unknown = JSON.parse(await readFile(values.snapshot, "utf8"));
@@ -80,7 +79,6 @@ export async function refreshRequesterProfilesCli(argv = process.argv.slice(2)) 
       .sort((a, b) => (b.analysisWindow?.totalTicketCount ?? b.input.tickets.length) - (a.analysisWindow?.totalTicketCount ?? a.input.tickets.length) || JSON.stringify(a.identity ?? a.input.subjectKey).localeCompare(JSON.stringify(b.identity ?? b.input.subjectKey)))
       .slice(0, top);
     if (!selected.length) throw Object.assign(new Error("PROFILE_SUBJECT_NOT_FOUND"), { code: "PROFILE_SUBJECT_NOT_FOUND" });
-    const snapshotTickets = z.object({ tickets: z.array(ticketSchema) }).parse(snapshot).tickets;
     imported = selected.map((fullSubject, index) => {
       const requesterId = fullSubject.identity?.userId ?? fullSubject.input.subjectKey;
       const progressSubject = { index: index + 1, total: selected.length, requesterId, requesterName: requesterId };
@@ -90,7 +88,7 @@ export async function refreshRequesterProfilesCli(argv = process.argv.slice(2)) 
       try {
         const value = buildCurrentRequesterProfile({ scope, sourceRaw, snapshot, analysis, subjectKey: fullSubject.input.subjectKey, target, mode });
         outcome = "validated";
-        return { fullSubject, snapshotTickets, value };
+        return value;
       } finally {
         if (!values.apply) onProgress?.({ ...progressSubject, kind: "end", outcome, durationMs: Math.max(0, performance.now() - startedAt) });
       }
@@ -112,34 +110,18 @@ export async function refreshRequesterProfilesCli(argv = process.argv.slice(2)) 
       const written = await withRequesterProfileLock(connection.postgresUri, scope.scopeKey, async () => {
         const counts = { written: 0, partial: 0, acceptedClaims: 0, rejectedClaims: 0 };
         const claimErrors: Array<{ requesterId: string; claimId: string; stage: string; errorCode: string }> = [];
-        for (const [index, importedProfile] of (imported ?? []).entries()) {
-          const { value } = importedProfile;
+        for (const [index, value] of (imported ?? []).entries()) {
           const progressSubject = { index: index + 1, total: imported?.length ?? 0, requesterId: value.requesterId, requesterName: value.requesterId };
           const startedAt = performance.now();
           let outcome: RequesterProfileRefreshOutcome = "failed";
           onProgress?.({ ...progressSubject, kind: "start" });
           try {
-            let fullSubject = importedProfile.fullSubject;
             if (target === "source") {
               const fresh = await runtime.readSnapshot(value.requesterId);
               const subject = fresh.bundle.subjects.find(item => item.identity?.userId === value.requesterId);
               if (!subject || semanticSnapshotFingerprint(prepareRequesterProfileSubject(subject, fresh.bundle.source, mode)) !== value.inputFingerprint) throw Object.assign(new Error("PROFILE_SOURCE_CHANGED"), { code: "PROFILE_SOURCE_CHANGED" });
-              fullSubject = subject;
             }
             const allRejected = value.result.claims.length === 0 && value.result.failedClaims.length > 0;
-            if (allRejected) {
-              const oldSources = await store.getSourceManifest(value.scopeKey, value.requesterId);
-              const indexes = new Map(z.array(z.object({ ref: ticketRefSchema, sourceFingerprint: z.string().optional() }).passthrough()).parse(fullSubject.ticketIndex ?? []).map(index => [ticketKey(index.ref), index]));
-              const snapshotTickets = new Map(importedProfile.snapshotTickets
-                .filter(ticket => ticket.baseId === value.sourceScope.baseId && ticket.tableId === value.sourceScope.tableId && ticket.requesterPeople?.some(person => person.userId === value.requesterId))
-                .map(ticket => [ticketKey(ticket), ticket]));
-              const changed = oldSources?.some(old => {
-                const key = ticketKey(old.ref), index = indexes.get(key), ticket = snapshotTickets.get(key);
-                const fingerprint = target === "source" ? index?.sourceFingerprint : ticket ? requesterProfileTicketFingerprint(ticket) : undefined;
-                return fingerprint !== old.fingerprint || old.threadVersion !== undefined && (!index || requesterProfileThreadFingerprint(index) !== old.threadVersion);
-              });
-              if (changed) await store.invalidate({ scopeKey: value.scopeKey, requesterId: value.requesterId, sourceScope: value.sourceScope, attemptedAt: value.attemptedAt, errorCode: "PROFILE_SOURCE_CHANGED" });
-            }
             const saved = allRejected
               ? await store.saveRejectedClaims({ scopeKey: value.scopeKey, requesterId: value.requesterId, sourceScope: value.sourceScope, attemptedAt: value.attemptedAt, failedClaims: value.result.failedClaims })
               : await store.saveSuccess(value);

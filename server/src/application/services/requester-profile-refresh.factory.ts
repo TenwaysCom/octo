@@ -10,9 +10,9 @@ import { PostgresRequesterProfileStore } from "../../adapters/postgres/requester
 import { createTicketSummaryJsonCompletionClient, readTicketSummaryProvider } from "../../adapters/ai/ticket-summary-client.js";
 import { extractProfile, profileFingerprint, PROFILE_PROMPT } from "../../domain/user-profile-extractor.js";
 import { REQUESTER_PROFILE_DEFAULT_TOP, REQUESTER_PROFILE_ANALYSIS_POLICY, requesterProfileTopSchema, requesterProfileScopeSchema, type RequesterProfileScope } from "../../domain/requester-profile.js";
-import { requesterRankingQuery, readRequesterProfileSnapshot, requesterProfileExportAdapters } from "../../scripts/export-requester-profiles.js";
+import { readRequesterProfileSnapshot, requesterProfileExportAdapters } from "../../scripts/export-requester-profiles.js";
 import { fingerprint, validateBundle, type AnalysisRuntime } from "./requester-profile-analysis.js";
-import { refreshRequesterProfiles, requesterProfileThreadFingerprint, type RequesterProfileSnapshot, type RefreshRequesterProfileOptions } from "./requester-profile-refresh.js";
+import { refreshRequesterProfiles, type RequesterProfileSnapshot, type RefreshRequesterProfileOptions } from "./requester-profile-refresh.js";
 import { RequesterProfileWorker } from "./requester-profile-worker.js";
 import type { PlatformSyncConfig } from "../../config/platform-sync-config.js";
 import { logger } from "../../logger.js";
@@ -55,32 +55,6 @@ export async function withRequesterProfileLock<T>(connectionString: string, scop
     return await execute();
   } finally { await client.end(); }
 }
-/** Current-source checks use version/semantic metadata only; no messages or model requests. */
-export async function maintainRequesterProfileSources(input: { connectionString: string; scope: RequesterProfileScope; store: PostgresRequesterProfileStore }) {
-  const ids = await input.store.listCurrentRequesterIds(input.scope.scopeKey);
-  for (const requesterId of ids) {
-    const old = await input.store.getSourceManifest(input.scope.scopeKey, requesterId);
-    if (!old) continue;
-    const probe = new Client({ connectionString: input.connectionString, options: readonlyOptions, connectionTimeoutMillis: 10_000 });
-    await probe.connect();
-    try {
-      const query = requesterRankingQuery([{ baseId: input.scope.baseId, tableId: input.scope.tableId }], requesterProfileExportAdapters().requesterFields, { kind: "requester", requesterId });
-      const rows = (await probe.query(query.text, query.values)).rows;
-      if (rows.length === 0) {
-        await input.store.invalidate({ scopeKey: input.scope.scopeKey, requesterId, sourceScope: { baseId: input.scope.baseId, tableId: input.scope.tableId }, attemptedAt: new Date().toISOString(), errorCode: "PROFILE_SOURCE_REVOKED" });
-        continue;
-      }
-    } finally { await probe.end(); }
-    const current = await requesterProfileSnapshotReader(input.connectionString, input.scope, false)(requesterId);
-    const index = new Map((current.bundle.subjects[0]?.ticketIndex ?? []).map(item => {
-      const row = z.object({ ref: z.strictObject({ baseId: z.string(), tableId: z.string(), recordId: z.string() }), sourceFingerprint: z.string(), threadVersion: z.number().optional() }).passthrough().parse(item);
-      return [JSON.stringify([row.ref.baseId, row.ref.tableId, row.ref.recordId]), row];
-    }));
-    if (old.some(source => { const row = index.get(JSON.stringify([source.ref.baseId, source.ref.tableId, source.ref.recordId])); return !row || row.sourceFingerprint !== source.fingerprint || source.threadVersion !== undefined && source.threadVersion !== requesterProfileThreadFingerprint(row); })) {
-      await input.store.invalidate({ scopeKey: input.scope.scopeKey, requesterId, sourceScope: { baseId: input.scope.baseId, tableId: input.scope.tableId }, attemptedAt: new Date().toISOString(), errorCode: "PROFILE_SOURCE_CHANGED" });
-    }
-  }
-}
 export function createRequesterProfileRuntime(input: { db: Kysely<DatabaseSchema>; connectionString: string; scope: RequesterProfileScope }) {
   const scope = requesterProfileScopeSchema.parse({ scopeKey: input.scope.scopeKey, baseId: input.scope.baseId, tableId: input.scope.tableId });
   const store = new PostgresRequesterProfileStore(input.db);
@@ -88,7 +62,6 @@ export function createRequesterProfileRuntime(input: { db: Kysely<DatabaseSchema
   const readSnapshot = requesterProfileSnapshotReader(input.connectionString, scope);
   return {
     store, readSnapshot,
-    maintain: () => withRequesterProfileLock(input.connectionString, scope.scopeKey, () => maintainRequesterProfileSources({ ...input, scope, store })),
     refresh: async (options: RefreshRequesterProfileOptions = {}, lockOptions: RequesterProfileLockOptions = {}) => {
       requesterProfileTopSchema.parse(options.top ?? REQUESTER_PROFILE_DEFAULT_TOP);
       if (options.requesterId !== undefined && options.top !== undefined) throw Object.assign(new Error("PROFILE_SELECTION_REQUIRED"), { code: "PROFILE_SELECTION_REQUIRED" });
@@ -102,11 +75,9 @@ export function createRequesterProfileRuntime(input: { db: Kysely<DatabaseSchema
 }
 export function createRequesterProfileWorker(input: { db: Kysely<DatabaseSchema>; connectionString: string; config: PlatformSyncConfig }) {
   const task = input.config.scheduler.tasks.requesterProfiles;
-  if (!task) return undefined;
+  if (!input.config.scheduler.enabled || !task?.enabled) return undefined;
   const runtime = createRequesterProfileRuntime({ ...input, scope: task });
   return new RequesterProfileWorker({
-    enabled: input.config.scheduler.enabled && task.enabled,
-    maintain: async () => { await runtime.maintain(); },
     refresh: async scheduledPeriodStart => {
       const result = await runtime.refresh({ top: REQUESTER_PROFILE_DEFAULT_TOP, apply: true, model: true, mode: task.mode, scheduledPeriodStart });
       if (result === undefined) {

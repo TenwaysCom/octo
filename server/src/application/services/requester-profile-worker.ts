@@ -14,8 +14,6 @@ export function shouldRefreshRequesterProfile(now: Date, periodStart: string, la
   return last.status === "succeeded" || now.getTime() - Date.parse(last.attemptedAt) >= 60 * 60 * 1000;
 }
 export interface RequesterProfileWorkerDeps {
-  enabled: boolean;
-  maintain(): Promise<void>;
   refresh(periodStart: string): Promise<void>;
   now?: () => Date;
   onError(error: unknown): void;
@@ -24,9 +22,8 @@ export interface RequesterProfileWorkerDeps {
 export class RequesterProfileWorker {
   constructor(private readonly deps: RequesterProfileWorkerDeps) {}
   async tick(): Promise<void> {
-    await this.deps.maintain();
     const period = requesterProfileMonth((this.deps.now ?? (() => new Date()))());
-    if (this.deps.enabled && period.due) await this.deps.refresh(period.dueAt);
+    if (period.due) await this.deps.refresh(period.dueAt);
   }
   async run(signal: AbortSignal): Promise<void> {
     while (!signal.aborted) {

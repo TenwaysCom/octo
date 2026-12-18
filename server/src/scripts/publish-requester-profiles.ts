@@ -9,7 +9,7 @@ import { z } from 'zod'
 import { requesterProfileArtifactSchema, requesterProfileClaimSchema, requesterProfileSourceSchema, ticketKey, ticketRefSchema, ticketSchema, requesterProfileTicketFingerprint, type RequesterProfileArtifact } from '../domain/requester-profile-artifact.js'
 import { analysisWindowSchema, fingerprint, independentEvents, prepareRequesterProfileSubject, validateBundle } from '../application/services/requester-profile-analysis.js'
 
-import { profileOutputSchema, validateProfile, type ProfileOutput } from '../domain/user-profile-extractor.js'
+import { profileOutputSchema, validateGeneratedProfileClaims, validateProfile, type ProfileOutput } from '../domain/user-profile-extractor.js'
 import { requesterProfileFailedClaimSchema, REQUESTER_PROFILE_DEFAULT_MODE, requesterProfileAnalysisModeSchema, type RequesterProfileAnalysisMode } from '../domain/requester-profile.js'
 
 const text = z.string().min(1).refine(value => value.trim().length > 0, 'Expected nonblank text')
@@ -120,6 +120,7 @@ export function buildRequesterProfileArtifact({ sourceBundle, sourceRaw, snapsho
       if (item.createdAt && Date.parse(item.createdAt) > sourceTime) fail('EVIDENCE_TIME_INVALID')
     }
     const traits = traitsSchema.parse(validateProfile(report.traits, input, independentEvents(subject)))
+    validateGeneratedProfileClaims(traits.claims, input)
     const referenced = new Set(traits.claims.flatMap(claim => [...claim.evidenceIds, ...claim.counterEvidenceIds]))
     const evidence = subject.evidenceIndex.filter(item => referenced.has(item.id)).map(item => {
       if (item.kind === 'message' && !item.messageId) fail('EVIDENCE_MESSAGE_ID_REQUIRED')

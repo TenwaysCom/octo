@@ -14,7 +14,7 @@ function input(count = 3): ProfileInput {
   return {
     subjectKey: "subject-1", accessScope: "test-source", methodVersion: "v3-draft", windowPolicy: "synthetic-window",
     tickets: Array.from({ length: count }, (_, index) => ({ key: `T${index + 1}`, semanticVersion: "v1" })),
-    evidence: Array.from({ length: count }, (_, index) => ({ id: `E${index + 1}`, ticketKey: `T${index + 1}`, kind: "ticket_field", role: "requester", text: `event:A${index} 合成需求：减少手工录入并保留核对能力。`, version: "v1" })),
+    evidence: Array.from({ length: count }, (_, index) => ({ id: `E${index + 1}`, ticketKey: `T${index + 1}`, kind: "message", role: "requester", text: `event:A${index} 合成需求：减少手工录入并保留核对能力。`, version: "v1" })),
     limitations: ["仅合成资料"],
   };
 }
@@ -152,9 +152,10 @@ describe("requester profile analysis", () => {
     expect(() => independentEvents(conflicted)).toThrow("SOURCE_EVENT_CONFLICT");
   });
 
-  it("requires requester messages for behavior and communication", () => {
+  it("requires requester messages for all newly generated categories", () => {
     const value = input(), events = independentEvents(subject());
-    for (const kind of ["behavior", "communication"] as const) {
+    value.evidence = value.evidence.map(item => ({ ...item, kind: "ticket_field" }));
+    for (const kind of ["behavior", "communication", "needs"] as const) {
       expect(validateTraits(traits([claim({ kind })]), value, events).failedClaims[0].errors[0].errorCode).toBe("PROFILE_ROLE_UNVERIFIED");
     }
     value.evidence = value.evidence.map(item => ({ ...item, kind: "message", role: "unknown" }));
@@ -170,7 +171,7 @@ describe("requester profile analysis", () => {
     expect(validateTraits(traits([claim({ status: "conflicting" })]), value, events).failedClaims[0].errors[0].errorCode).toBe("PROFILE_CONFLICT_INVALID");
     expect(validateTraits(traits([claim({ status: "conflicting", counterEvidenceIds: ["E3"] })]), value, events).claims).toHaveLength(1);
     value.evidence = value.evidence.map(item => ({ ...item, kind: "shadow" }));
-    expect(validateTraits(traits([claim()]), value, events).failedClaims[0].errors[0].errorCode).toBe("PROFILE_PRIMARY_EVIDENCE_REQUIRED");
+    expect(validateTraits(traits([claim()]), value, events).failedClaims[0].errors[0].errorCode).toBe("PROFILE_ROLE_UNVERIFIED");
   });
 
   it("keeps improvements separate, source-backed and limited to observed material", () => {
@@ -196,8 +197,41 @@ describe("requester profile analysis", () => {
     const reduced = reduceInput(value, [claim({ status: "conflicting", counterEvidenceIds: ["E3"] }), { evidenceIds: ["E67"] }]);
     expect(reduced.tickets).toHaveLength(67);
     expect(reduced.evidence.map(item => item.id)).toEqual(["E1", "E2", "E3", "E67"]);
-    expect(reduced.limitations.some(item => item.includes("未入候选的原文未在最终阶段重读"))).toBe(true);
+    expect(reduced.limitations.some(item => item.includes("归纳可能遗漏模式"))).toBe(true);
     expect(() => reduceInput(value, [{ evidenceIds: ["foreign"] }])).toThrow("REDUCE_REFERENCE_INVALID");
+  });
+
+  it("rechecks follow-ups in full mode without extending the citations, exceeding budget or loading unrelated tickets", async () => {
+    const data = subject();
+    const turns = [
+      { ...data.input.evidence[0], id: "PREVIOUS", text: "怎样补传？" },
+      { ...data.input.evidence[0], id: "OTHER", role: "other" as const, text: "从库存页面点击补传。" },
+    ];
+    data.input.evidence[0].text = "仓管自己能补传吗？";
+    data.input.evidence[2].text = "无关工单内容";
+    data.input.evidence.unshift(...turns);
+    data.evidenceIndex = data.input.evidence.map(item => ({ ...item, eventKey: item.ticketKey }));
+    const candidate = claim({ basis: "explicit", evidenceIds: ["E1"] });
+    const reduced = reduceInput(data.input, [candidate]);
+    const small = finalContext(reduced, [candidate]);
+    const size = renderProfilePrompt(reduced, small).length;
+    expect(finalContext(reduced, [candidate], size - 10_000, data.input)).toEqual(small);
+    await directoryTest(async directory => {
+      const prompts: string[] = [];
+      const configured = runtime({ async createJsonCompletion({ prompt }) {
+        prompts.push(prompt);
+        return { content: JSON.stringify({ claims: [candidate] }), model: "stub-model" };
+      } });
+      const result = await analyzeSubject({ subject: data, source, runtime: configured, outputDir: directory, mode: "full" });
+      expect(result.status).toBe("complete");
+      expect(prompts).toHaveLength(2);
+      expect(prompts[0]).toContain("无关工单内容");
+      expect(prompts[1]).not.toContain("无关工单内容");
+      expect(prompts[1]).toContain("仓管自己能补传吗？");
+      expect(prompts[1]).toMatch(/怎样补传？.*从库存页面点击补传。.*"id":"E1"/);
+      expect(prompts[1]).not.toMatch(/PREVIOUS|OTHER/);
+      expect(prompts[1].length).toBeLessThanOrEqual(DEFAULT_LIMITS.maxFinalChars + 10_000);
+    });
   });
 
   it("caches complete stages and excludes private identities from all model prompts", async () => {

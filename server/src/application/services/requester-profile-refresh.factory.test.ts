@@ -10,13 +10,13 @@ import { createRequesterProfileRuntime, createRequesterProfileWorker, withReques
 
 const mocks = vi.hoisted(() => ({ connect: vi.fn(), query: vi.fn(), end: vi.fn(), refresh: vi.fn(), info: vi.fn(), error: vi.fn() }));
 vi.mock("pg", () => ({ Client: vi.fn(function () { return { connect: mocks.connect, query: mocks.query, end: mocks.end }; }) }));
-vi.mock("./requester-profile-refresh.js", () => ({ refreshRequesterProfiles: mocks.refresh, requesterProfileThreadFingerprint: vi.fn() }));
+vi.mock("./requester-profile-refresh.js", () => ({ refreshRequesterProfiles: mocks.refresh }));
 vi.mock("../../logger.js", () => ({ logger: { child: () => ({ info: mocks.info, error: mocks.error }), info: mocks.info, error: mocks.error } }));
 
 const uri = "postgresql://synthetic@localhost/isolated";
 const scope = { scopeKey: "synthetic", baseId: "base", tableId: "table" };
 const db = {} as Kysely<DatabaseSchema>;
-beforeEach(() => { vi.clearAllMocks(); mocks.query.mockReset(); mocks.query.mockResolvedValue({ rows: [{ locked: true }] }); });
+beforeEach(() => { vi.clearAllMocks(); mocks.refresh.mockReset(); mocks.query.mockReset(); mocks.query.mockResolvedValue({ rows: [{ locked: true }] }); });
 
 it("skips a contended lock immediately by default without executing or waiting", async () => {
   mocks.query.mockResolvedValue({ rows: [{ locked: false }] });
@@ -64,12 +64,11 @@ it("closes the lock session after callback or acquisition failures", async () =>
   expect(mocks.end).toHaveBeenCalledTimes(2);
 });
 
-it("forwards manual waiting to the runtime but leaves refresh and maintenance nonblocking by default", async () => {
+it("forwards manual waiting to the runtime but leaves refresh nonblocking by default", async () => {
   const runtime = createRequesterProfileRuntime({ db, connectionString: uri, scope });
   mocks.query.mockResolvedValue({ rows: [{ locked: false }] });
   await expect(runtime.refresh({ top: 1 })).resolves.toBeUndefined();
-  await expect(runtime.maintain()).resolves.toBeUndefined();
-  expect(mocks.query).toHaveBeenCalledTimes(2);
+  expect(mocks.query).toHaveBeenCalledTimes(1);
   expect(mocks.refresh).not.toHaveBeenCalled();
   mocks.query.mockResolvedValueOnce({ rows: [{ locked: false }] }).mockResolvedValueOnce({ rows: [] });
   const counts = { selected: 1, planned: 1, succeeded: 0, failed: 0, skipped: 0, unchanged: 0, errors: [] };
@@ -80,6 +79,26 @@ it("forwards manual waiting to the runtime but leaves refresh and maintenance no
   expect(mocks.refresh).toHaveBeenCalledTimes(1);
 });
 
+it.each([
+  { enabled: false, requesterProfiles: { ...scope, enabled: true } },
+  { enabled: true, requesterProfiles: { ...scope, enabled: false } },
+  { enabled: true, requesterProfiles: undefined },
+])("does not create a profile worker when disabled or unconfigured (%o)", ({ enabled, requesterProfiles }) => {
+  const config = parsePlatformSyncConfig({ larkBase: [{ baseId: scope.baseId, tableId: scope.tableId }], scheduler: { enabled, tasks: { requesterProfiles } } });
+  expect(createRequesterProfileWorker({ db, connectionString: uri, config })).toBeUndefined();
+  expect(mocks.connect).not.toHaveBeenCalled();
+});
+
+it("does not open a database connection before monthly generation is due", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-11-30T16:59:00Z"));
+  onTestFinished(() => { vi.useRealTimers(); });
+  const config = parsePlatformSyncConfig({ larkBase: [{ baseId: scope.baseId, tableId: scope.tableId }], scheduler: { enabled: true, tasks: { requesterProfiles: { ...scope, enabled: true } } } });
+  await createRequesterProfileWorker({ db, connectionString: uri, config })!.tick();
+  expect(mocks.connect).not.toHaveBeenCalled();
+  expect(mocks.refresh).not.toHaveBeenCalled();
+});
+
 it("logs worker contention as skipped rather than completed", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-12-02T00:00:00Z"));
@@ -87,7 +106,7 @@ it("logs worker contention as skipped rather than completed", async () => {
   mocks.query.mockResolvedValue({ rows: [{ locked: false }] });
   const config = parsePlatformSyncConfig({ larkBase: [{ baseId: scope.baseId, tableId: scope.tableId }], scheduler: { enabled: true, tasks: { requesterProfiles: { ...scope, enabled: true } } } });
   await createRequesterProfileWorker({ db, connectionString: uri, config })!.tick();
-  expect(mocks.query).toHaveBeenCalledTimes(2);
+  expect(mocks.query).toHaveBeenCalledTimes(1);
   expect(mocks.refresh).not.toHaveBeenCalled();
   expect(mocks.info).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ stage: "server.requester_profile.skipped", reason: "locked" }), "REQUESTER_PROFILE_REFRESH_SKIPPED");
 });
@@ -96,13 +115,15 @@ it("keeps requester failure details out of worker summary logs", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-12-02T00:00:00Z"));
   onTestFinished(() => { vi.useRealTimers(); });
-  mocks.query.mockResolvedValueOnce({ rows: [{ locked: false }] });
   const counts = { selected: 2, succeeded: 0, partial: 1, unchanged: 0, failed: 1, skipped: 0, planned: 0, acceptedClaims: 1, rejectedClaims: 1 };
   mocks.refresh.mockResolvedValueOnce({ ...counts, errors: [{ requesterId: "ou_private_requester", stage: "model_request", errorCode: "ZCODE_TIMEOUT" }], claimErrors: [{ requesterId: "ou_private_requester", claimId: "C2", stage: "claim_validation", errorCode: "PROFILE_ROLE_UNVERIFIED" }] });
   const config = parsePlatformSyncConfig({ larkBase: [{ baseId: scope.baseId, tableId: scope.tableId }], scheduler: { enabled: true, tasks: { requesterProfiles: { ...scope, enabled: true } } } });
   await createRequesterProfileWorker({ db, connectionString: uri, config })!.tick();
   expect(mocks.info).toHaveBeenCalledExactlyOnceWith({ layer: "server", stage: "server.requester_profile.completed", ...counts }, "REQUESTER_PROFILE_REFRESH_COMPLETED");
-  expect(mocks.refresh.mock.calls[0][1]).not.toHaveProperty("onProgress");
+  expect(mocks.query).toHaveBeenCalledTimes(1);
+  expect(mocks.refresh).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
+    top: 20, apply: true, model: true, mode: "incremental", scheduledPeriodStart: "2026-11-30T17:00:00.000Z",
+  });
 });
 
 it("keeps the injected latest failure under cwd logs after removing temporary analysis output", async () => {

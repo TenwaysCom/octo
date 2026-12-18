@@ -17,7 +17,7 @@ const sourceIndexSchema = z.object({ ref, title: z.string(), number: z.string().
 const snapshotSchema = z.object({ tickets: z.array(z.object({ baseId: z.string(), tableId: z.string(), recordId: z.string(), title: z.string(), ticketNumber: z.string().optional(), createdAt: z.string().optional() }).passthrough()) }).passthrough();
 type Bundle = ReturnType<typeof validateBundle>;
 type Subject = Bundle["subjects"][number];
-type Store = Pick<PostgresRequesterProfileStore, "getCurrent" | "getLatestUpdate" | "getInputFingerprint" | "getSourceManifest" | "saveSuccess" | "saveRejectedClaims" | "saveFailure" | "invalidate" | "getLastScheduledPeriod" | "markSelectedPeriod" | "getSelectedRequesterIds">;
+type Store = Pick<PostgresRequesterProfileStore, "getCurrent" | "getLatestUpdate" | "getInputFingerprint" | "getSourceManifest" | "saveSuccess" | "saveRejectedClaims" | "saveFailure" | "getLastScheduledPeriod" | "markSelectedPeriod" | "getSelectedRequesterIds">;
 
 /** Stable controlled provenance excludes rank aliases and anonymized display text. */
 export function semanticSnapshotFingerprint(subject: Subject, target: "source" | "snapshot" = "source"): string {
@@ -175,16 +175,6 @@ export async function refreshRequesterProfiles(deps: RefreshRequesterProfileDeps
         const identity = fullSubject?.identity;
         if (!fullSubject || !identity || identity.baseId !== deps.scope.baseId || identity.tableId !== deps.scope.tableId) throw Object.assign(new Error("PROFILE_SOURCE_REVOKED"), { code: "PROFILE_SOURCE_REVOKED" });
         const previous = await deps.store.getCurrent(deps.scope.scopeKey, identity.userId);
-        const oldSources = await deps.store.getSourceManifest(deps.scope.scopeKey, identity.userId);
-        const currentSources = new Map((fullSubject.ticketIndex ?? []).map(item => {
-          const index = z.object({ ref, sourceFingerprint: z.string(), threadVersion: z.number().optional() }).passthrough().parse(item);
-          return [ticketKey(index.ref), index];
-        }));
-        const changed = oldSources?.some(old => {
-          const current = currentSources.get(ticketKey(old.ref));
-          return !current || current.sourceFingerprint !== old.fingerprint || old.threadVersion !== undefined && requesterProfileThreadFingerprint(current) !== old.threadVersion;
-        });
-        if (changed) await deps.store.invalidate({ ...common, errorCode: "PROFILE_SOURCE_CHANGED" });
         const subject = prepareRequesterProfileSubject(fullSubject, bundle.source, mode);
         const inputFingerprint = fingerprint({ snapshot: semanticSnapshotFingerprint(subject), runtime: deps.generationFingerprint ?? deps.runtime?.runtimeFingerprint ?? null });
         const isCurrent = async () => {
@@ -192,24 +182,16 @@ export async function refreshRequesterProfiles(deps: RefreshRequesterProfileDeps
           try { fresh = await deps.readSnapshot(identity.userId); }
           catch (error) {
             if (safeAnalysisCode(error) !== "EXPORT_REQUESTER_NOT_FOUND") throw new RequesterProfileError(requesterProfileDiagnostic(error, "source_recheck", actionRunId));
-            await deps.store.invalidate({ ...common, errorCode: "PROFILE_SOURCE_REVOKED" });
             return false;
           }
           const one = fresh.bundle.subjects.find(item => item.identity?.userId === identity.userId);
-          const refs = new Map((one?.ticketIndex ?? []).map(item => {
-            const index = z.object({ ref, sourceFingerprint: z.string() }).passthrough().parse(item);
-            return [ticketKey(index.ref), index];
-          }));
-          if (oldSources?.some(old => {
-            const current = refs.get(ticketKey(old.ref));
-            return !current || old.fingerprint !== current.sourceFingerprint || old.threadVersion !== undefined && old.threadVersion !== requesterProfileThreadFingerprint(current);
-          })) await deps.store.invalidate({ ...common, errorCode: "PROFILE_SOURCE_CHANGED" });
-          return !!one && semanticSnapshotFingerprint(prepareRequesterProfileSubject(one, fresh.bundle.source, mode)) === semanticSnapshotFingerprint(subject);
+          return one?.identity?.baseId === deps.scope.baseId && one.identity.tableId === deps.scope.tableId && semanticSnapshotFingerprint(prepareRequesterProfileSubject(one, fresh.bundle.source, mode)) === semanticSnapshotFingerprint(subject);
         };
-        if (previous && previous.failedClaims.length === 0 && !changed && await deps.store.getInputFingerprint(deps.scope.scopeKey, identity.userId) === inputFingerprint) {
+        if (previous && previous.failedClaims.length === 0 && await deps.store.getInputFingerprint(deps.scope.scopeKey, identity.userId) === inputFingerprint) {
           failureStage = "source_recheck";
           if (!await isCurrent()) throw Object.assign(new Error("PROFILE_SOURCE_CHANGED"), { code: "PROFILE_SOURCE_CHANGED" });
           failureStage = "save";
+          const oldSources = await deps.store.getSourceManifest(deps.scope.scopeKey, identity.userId);
           const saved = await deps.store.saveSuccess({ ...common, result: { schemaVersion: previous.schemaVersion, claims: previous.claims, failedClaims: [], evidence: previous.evidence, limitations: previous.limitations }, coverage: previous.coverage,
             sourceManifest: oldSources ?? [], inputFingerprint, generatedAt: previous.generatedAt, sourceObservedAt: previous.sourceObservedAt, model: previous.model, methodVersion: previous.methodVersion, ...(period ? { scheduledPeriod: period } : {}) });
           if (saved) { await updateFailureArtifact({ kind: "clear" }); counts.unchanged++; outcome = "unchanged"; } else { counts.skipped++; outcome = "skipped"; }
@@ -260,7 +242,6 @@ export async function refreshRequesterProfiles(deps: RefreshRequesterProfileDeps
         const logContext = { layer: "server", module: "requester-profiles", subjectAlias, actionRunId, configuredModel: requesterProfileLogModel(deps.runtime?.configuredModel) };
         logger.error({ ...logContext, ...diagnostic }, "REQUESTER_PROFILE_REFRESH_FAILED");
         try {
-          if (diagnostic.errorCode === "EXPORT_REQUESTER_NOT_FOUND") await deps.store.invalidate({ ...common, errorCode: "PROFILE_SOURCE_REVOKED" });
           if (await deps.store.saveFailure({ ...common, errorCode: diagnostic.errorCode })) await updateFailureArtifact({ kind: "save", diagnostic });
         } catch (saveError) {
           const saveDiagnostic = requesterProfileDiagnostic(saveError, "save_failure", actionRunId);

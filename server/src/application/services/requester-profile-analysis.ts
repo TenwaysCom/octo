@@ -177,11 +177,29 @@ export function reduceInput(input: ProfileInput, candidates: Array<{ evidenceIds
   const available = new Set(input.evidence.map(item => item.id));
   if ([...ids].some(id => !available.has(id))) fail("REDUCE_REFERENCE_INVALID");
   const evidence = input.evidence.filter(item => ids.has(item.id));
-  return { ...input, evidence, limitations: [...new Set([...input.limitations, `全量${input.tickets.length}张工单、${input.evidence.length}条证据已分块分析；最终归纳重读候选引用的${evidence.length}条支持/反例原文。未入候选的原文未在最终阶段重读，归纳可能遗漏模式。`])] };
+  return { ...input, evidence, limitations: [...new Set([...input.limitations, `全量${input.tickets.length}张工单、${input.evidence.length}条证据已分块分析；最终归纳重读候选引用的${evidence.length}条支持/反例原文。预算内补充相关工单的对话背景，归纳可能遗漏模式。`])] };
 }
-export function finalContext(input: ProfileInput, candidates: unknown[], maxChars = DEFAULT_LIMITS.maxFinalChars): string {
-  const context = "\n分块候选（不是证据；按本阶段支持和反例原文重新核对；未入候选的原文未在最终阶段重读）：" + JSON.stringify(candidates);
-  if (renderProfilePrompt(input, context).length > maxChars + fullPromptAllowance) fail("FINAL_CONTEXT_EXCEEDS_BUDGET");
+export function finalContext(input: ProfileInput, candidates: unknown[], maxChars = DEFAULT_LIMITS.maxFinalChars, source?: ProfileInput): string {
+  let context = "\n分块候选仅供核对。最终仅引用上方清单中的本人原话。附加的同票对话按顺序列出，id 指向上方消息，其余为不可引用的背景。缺少对话上下文时不认定追问。\n" + JSON.stringify(candidates);
+  let remaining = maxChars + fullPromptAllowance - renderProfilePrompt(input, context).length;
+  if (remaining < 0) fail("FINAL_CONTEXT_EXCEEDS_BUDGET");
+  if (!source) return context;
+
+  // The citation set stays frozen. Add only complete, relevant conversations that fit the remaining budget.
+  const cited = new Set(input.evidence.map(item => item.id));
+  const conversations = new Map<string, ProfileInput["evidence"]>();
+  for (const item of input.evidence) conversations.set(item.ticketKey, []);
+  for (const item of source.evidence) {
+    if (item.kind === "message") conversations.get(item.ticketKey)?.push(item);
+  }
+  for (const [ticketKey, messages] of conversations) {
+    if (!messages.some(item => item.role === "other")) continue;
+    const turns = messages.map(({ id, role, text }) => cited.has(id) ? { role, id } : { role, text });
+    const extra = "\n" + JSON.stringify({ ticketKey, messages: turns });
+    if (extra.length > remaining) continue;
+    context += extra;
+    remaining -= extra.length;
+  }
   return context;
 }
 
@@ -293,7 +311,7 @@ export async function analyzeSubject({ subject: rawSubject, source, runtime, out
     const intermediateFailedClaims = results.flatMap((result, index) => result.failedClaims.map(claim => ({ ...claim, id: `chunk-${index + 1}:${claim.id}` })));
     const candidates = consolidationCandidates(results), reduced = reduceInput(input, candidates);
     reduced.limitations = [...new Set([...reduced.limitations, ...results.flatMap(result => result.limitations)])];
-    const context = finalContext(reduced, candidates, limits.maxFinalChars);
+    const context = finalContext(reduced, candidates, limits.maxFinalChars, input);
     sourceCoverage.map = { ticketCount: input.tickets.length, evidenceCount: input.evidence.length, allEvidenceIncluded: true };
     sourceCoverage.reduce = { evidenceCount: reduced.evidence.length, evidenceIds: reduced.evidence.map(item => item.id), candidateCount: candidates.length, allOriginalEvidenceIncluded: reduced.evidence.length === input.evidence.length };
     const traits = await runStage("final-traits", reduced, context, value => validateTraits(value, reduced, events), true);
