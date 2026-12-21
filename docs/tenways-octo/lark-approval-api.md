@@ -28,7 +28,7 @@ JSON 成功时返回 `{ok:true,data,actionRunId}`，失败时返回 `{ok:false,e
 | 方法与路径 | 说明 |
 | --- | --- |
 | `GET /lark-approvals` | 可选 `q, requestType, system, applicantId, status, startedFrom, startedTo, linkState, limit, offset`。返回 `items, total, hasMore, sync`。默认 20 条，最大 100 条，offset 从 0 开始。发起时间降序，实例标识升序。时间范围左闭右开。 |
-| `GET /lark-approvals/{instanceCode}` | 返回平铺的审批摘要，加 `form, tasks, timeline, comments, attachments, revision, aiAllowedFields, sync`。 |
+| `GET /lark-approvals/{instanceCode}` | 返回平铺的审批摘要，加 `form, tasks, timeline, comments, attachments, revision, aiAllowedFields, sync` 和可选的 `supportLink`。 |
 | `GET /lark-approvals/{instanceCode}/attachments/{attachmentId}` | `disposition=attachment` 为默认值。请求 `inline` 时只内联文件头和类型相符的 JPEG、PNG。其他类型按下载处理。读取 `Content-Disposition` 的 UTF-8 文件名。单文件上限 50 MiB。 |
 | `POST /related-objects/query` | 请求体为 `{ref}`。返回 `ref, confirmed, candidates, sync`。只读，无业务或会话写入。 |
 
@@ -36,6 +36,7 @@ JSON 成功时返回 `{ok:true,data,actionRunId}`，失败时返回 `{ok:false,e
 
 审批摘要另含 `serialNumber, requestType, system, applicant, requester, department, currentNodes, startedAt, endedAt, linkState, ticketCount, workItemCount`。申请人、需求人及处理人为来源 open ID，多位需求人用逗号分隔。标题取获准的表单描述首行或编号。审批更新时间取可见来源数据中最近的事件时间。`linkState` 按可见 Ticket 判断，优先 `needs_review`，其次 `linked` 或 `unlinked`。无权读取 Ticket、无快照或尚缺历史核对而无法判定时为 null。
 
+- `supportLink` 是详情顶层的支持群工单链接（Lark System Support Group Ticket Link (URL Only)）。有 `form` 读取权时返回审批快照中的填写值或 null（未填写）。无权时省略，旧版也可能省略，客户端不能据此推断未填写。内容可能是普通文本，打开前须校验目标。此字段参与可见详情的 `revision`，仅供人工核对，不进入列表、关系查询、关键词索引或 AI 白名单，不触发关联。
 - `form` 为已清洗的键值对象。新功能关注 `background, painPoints, goal, expectedBenefits, solution`。配置调整关注 `reason, adjustment`。共有可选字段包括 `impact, urgency, expectedDelivery, processChange, affectsOthers`。期望日期由表单提供，不表示研发排期。登录邮箱字段不开放。
 - `tasks[]` 含 `taskId, node, handler, status, startedAt, endedAt`。`timeline[]` 含 `id, taskId, action, handler, time, opinion`。`comments[]` 含 `id, author, time, content`。多人处理保留多个节点，独立留言不并入审批意见。
 - `attachments[]` 含 `attachmentId, name, mimeType, size, ownerType, ownerId`。归属 `form | timeline | comment` 对应表单控件 ID、动作 ID、留言 ID。来源缺少类型或字节数时为 null。只使用当前实例的附件接口。服务端重新读取归属与临时地址，签名失效后重新取源一次。

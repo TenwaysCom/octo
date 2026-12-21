@@ -132,13 +132,35 @@ describe("approval web contract with isolated platform snapshots", () => {
     const a = (await (await get("/1")).json()).data;
     expect(a).toMatchObject({ form: { goal: "Export" }, timeline: [{ opinion: "private opinion" }], comments: [{ content: "private comment" }],
       aiAllowedFields: ["status", "form.goal"] });
-    expect(JSON.stringify(a)).not.toMatch(/sensitive|threadid/);
+    const { supportLink, ...rest } = a;
+    expect(supportLink).toBe(topic);
+    expect(JSON.stringify(rest)).not.toMatch(/sensitive|threadid/);
     expect((await (await get("/2")).json()).data.form).toEqual({ adjustment: "change" });
     const changed = { ...approval("1"), syncedAt: new Date().toISOString() };
     await store.upsert(changed);
     expect((await (await get("/1")).json()).data.revision).toBe(a.revision);
     await store.upsert({ ...changed, comments: [] });
     expect((await (await get("/1")).json()).data.revision).not.toBe(a.revision);
+  });
+
+  it("exposes the submitted support link on form-authorized details only, independent of Ticket links", async () => {
+    const grant = config.readers[0];
+    grant.aiAllowedFields.push("supportLink", "form.supportLink");
+    const detail = async () => (await (await get("/2")).json()).data;
+    const visible = await detail();
+    expect(visible).toMatchObject({ supportLink: topic, linkState: "unlinked", aiAllowedFields: ["status"] });
+    expect(await (await get()).text()).not.toMatch(/supportLink|threadid/);
+    expect(await (await related(ticket)).text()).not.toMatch(/supportLink|threadid/);
+    grant.fields = ["people"];
+    const hidden = await detail();
+    expect(hidden).not.toHaveProperty("supportLink");
+    expect(JSON.stringify(hidden)).not.toContain("threadid");
+    await store.upsert({ ...approval("2"), supportLink: null });
+    expect((await detail()).revision).toBe(hidden.revision);
+    grant.fields = task().readers[0].fields;
+    const blank = await detail();
+    expect(blank.supportLink).toBeNull();
+    expect(blank.revision).not.toBe(visible.revision);
   });
 
   it("honors each field grant, with no indirect counts or paths through hidden objects", async () => {
