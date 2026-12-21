@@ -89,6 +89,7 @@ import { createWebPlatformSyncController } from "./modules/platform-sync/web-pla
 import { registerLarkThreadTicketIntakeRoutes } from "./modules/platform-sync/lark-thread-ticket-intake.controller.js";
 import { PlatformDataService } from "./application/services/platform-data.service.js";
 import { registerWebPlatformSearchRoutes } from "./modules/platform-data/platform-search.controller.js";
+import { registerApprovalRoutes } from "./modules/platform-data/approval.controller.js";
 import { createHttpOdooDevopsBranchesClient } from "./adapters/odoo-devops/odoo-devops-branches-client.js";
 import { OdooDevopsBranchesService } from "./application/services/odoo-devops-branches.service.js";
 import { createWebOdooDevopsBranchesCacheResetController, createWebOdooDevopsBranchesController } from "./modules/odoo-devops-branches/odoo-devops-branches.controller.js";
@@ -437,6 +438,7 @@ app.post("/api/web/ssh-public-keys", async (req, res) => {
   res.status(result.statusCode).json(result.body);
 });
 registerWebPlatformSearchRoutes(app);
+registerApprovalRoutes(app);
 app.get("/api/web/requester-profiles/:requesterId", async (req, res) => {
   const result = await webRequesterProfileController({ cookieHeader: req.headers.cookie, requesterId: req.params.requesterId, query: req.query });
   res.status(result.statusCode).json(result.body);

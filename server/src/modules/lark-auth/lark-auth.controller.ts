@@ -281,7 +281,7 @@ export async function startWebLarkAuthController(): Promise<{ redirectUrl: strin
   };
 }
 
-function readCookie(cookieHeader: string | undefined, name: string): string | undefined {
+export function readCookie(cookieHeader: string | undefined, name: string): string | undefined {
   if (!cookieHeader) {
     return undefined;
   }

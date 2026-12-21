@@ -4,7 +4,7 @@ import type { DatabaseSchema } from "./schema.js";
 
 export type PlatformSyncRunPlatform = "meegle" | "github" | "lark";
 export type PlatformSyncRunMode = "full" | "incremental" | "clean";
-export type PlatformSyncRunTrigger = "scheduled" | "manual" | "cli" | "retry";
+export type PlatformSyncRunTrigger = "scheduled" | "manual" | "cli" | "retry" | "event";
 export type PlatformSyncRunStatus = "queued" | "running" | "succeeded" | "failed" | "skipped";
 
 export interface PlatformSyncRun {

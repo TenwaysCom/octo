@@ -157,23 +157,24 @@ export function summarizeResponsePayload(payload: unknown): unknown {
 export function createApiRequestLogger() {
   return (req: Request, res: Response, next: NextFunction) => {
     const startedAt = Date.now();
+    const protectedPath = req.path.match(/^\/api\/web\/platform-data\/(?:lark-approvals|related-objects\/query)(?=\/|$)/i)?.[0];
     let responseBody: unknown;
     const originalJson = res.json.bind(res);
     const originalSend = res.send.bind(res);
 
     res.json = ((body: unknown) => {
-      responseBody = summarizeResponsePayload(body);
+      if (!protectedPath) responseBody = summarizeResponsePayload(body);
       return originalJson(body);
     }) as Response["json"];
 
     res.send = ((body: unknown) => {
-      if (responseBody === undefined) {
+      if (!protectedPath && responseBody === undefined) {
         responseBody = summarizeResponsePayload(body);
       }
       return originalSend(body);
     }) as Response["send"];
 
-    const detail = {
+    const detail = protectedPath ? { method: req.method, path: protectedPath } : {
       method: req.method,
       path: req.path,
       originalUrl: req.originalUrl,
@@ -192,7 +193,7 @@ export function createApiRequestLogger() {
         ...detail,
         statusCode: res.statusCode,
         durationMs,
-        responseBody,
+        responseBody: protectedPath ? undefined : responseBody,
       };
 
       if (res.statusCode >= 500) {

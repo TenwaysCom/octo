@@ -13,6 +13,8 @@ update_required_when:
 
 ## 1. 目的与边界
 
+审批复用平台 Worker 接收 WebSocket 实例和任务事件。审批不加入定时调度，首次导入和断线校准由手工命令触发。应用身份、失败重试、按需附件、历史补全与只读接口见[审批同步与关联](lark-approval-api.md)。
+
 Octo 从 Lark Base、Meegle 与 GitHub 读取指定范围的对象，持久化为 PostgreSQL 快照，供平台数据页、跨平台关联和分析使用。
 
 本设计的边界：
