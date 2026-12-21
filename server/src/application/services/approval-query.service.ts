@@ -68,6 +68,8 @@ function projectDetail(row: StoredApproval, reader: Reader, links: Links, histor
     ...Object.keys(form).map(k => "form." + k)]);
   const data = {
     ...summary(row, reader, links, historyBefore), form,
+    // Keep manual verification separate from the form keys eligible for AI.
+    ...(fields.includes("form") ? { supportLink: row.supportLink ?? null } : {}),
     tasks: row.tasks.map(t => ({ ...t, handler: people ? t.handler : null })),
     timeline: row.timeline.map(t => ({ ...t, handler: people ? t.handler : null, opinion: fields.includes("opinions") ? t.opinion : null })),
     comments: fields.includes("comments") ? row.comments.map(c => ({ ...c, author: people ? c.author : null })) : [],
