@@ -34,9 +34,9 @@ JSON 成功时返回 `{ok:true,data,actionRunId}`，失败时返回 `{ok:false,e
 
 `q` 按流水号、可见标题、系统及已授权表单内容进行字面包含搜索。组合筛选为 AND。系统多值按逗号分隔的单个值精确匹配。`applicantId` 使用 Lark open ID。`requestType` 取 `feature` 或 `configuration`，`status` 使用来源枚举。
 
-审批摘要另含 `serialNumber, requestType, system, applicant, requester, department, currentNodes, startedAt, endedAt, linkState, ticketCount, workItemCount`。申请人、需求人及处理人为来源 open ID，多位需求人用逗号分隔。标题取获准的表单描述首行或编号。审批更新时间取可见来源数据中最近的事件时间。`linkState` 按可见 Ticket 判断，优先 `needs_review`，其次 `linked` 或 `unlinked`。无权读取 Ticket、无快照或尚缺历史核对而无法判定时为 null。
+审批摘要另含 `serialNumber, requestType, system, applicant, requester, department, currentNodes, startedAt, endedAt, linkState, ticketCount, workItemCount`。申请人、需求人及处理人为来源 open ID，多位需求人用逗号分隔。标题取获准的表单描述首行或编号。审批更新时间取可见来源数据中最近的事件时间。`linkState` 按可见 Ticket 判断，优先 `needs_review`，其次 `linked` 或 `unlinked`。无权读取 Ticket 或工单来源不可用时为 null。匹配结果仅针对可读快照，结合 `sync` 判断是否完整。
 
-- `supportLink` 是详情顶层的支持群工单链接（Lark System Support Group Ticket Link (URL Only)）。有 `form` 读取权时返回审批快照中的填写值或 null（未填写）。无权时省略，旧版也可能省略，客户端不能据此推断未填写。内容可能是普通文本，打开前须校验目标。此字段参与可见详情的 `revision`，仅供人工核对，不进入列表、关系查询、关键词索引或 AI 白名单，不触发关联。
+- `supportLink` 是详情顶层的支持群工单链接（Lark System Support Group Ticket Link (URL Only)）。有 `form` 读取权时返回审批快照中的填写值或 null（未填写）。无权时省略，旧版也可能省略，客户端不能据此推断未填写。内容可能是普通文本，打开前须校验目标。此字段参与可见详情的 `revision`，原文不进入列表、关联结果、关键词索引或 AI 白名单。Octo 用快照内的链接核对话题，查看或复制链接不产生写入。
 - `form` 为已清洗的键值对象。新功能关注 `background, painPoints, goal, expectedBenefits, solution`。配置调整关注 `reason, adjustment`。共有可选字段包括 `impact, urgency, expectedDelivery, processChange, affectsOthers`。期望日期由表单提供，不表示研发排期。登录邮箱字段不开放。
 - `tasks[]` 含 `taskId, node, handler, status, startedAt, endedAt`。`timeline[]` 含 `id, taskId, action, handler, time, opinion`。`comments[]` 含 `id, author, time, content`。多人处理保留多个节点，独立留言不并入审批意见。
 - `attachments[]` 含 `attachmentId, name, mimeType, size, ownerType, ownerId`。归属 `form | timeline | comment` 对应表单控件 ID、动作 ID、留言 ID。来源缺少类型或字节数时为 null。只使用当前实例的附件接口。服务端重新读取归属与临时地址，签名失效后重新取源一次。
@@ -44,9 +44,14 @@ JSON 成功时返回 `{ok:true,data,actionRunId}`，失败时返回 `{ok:false,e
 
 ## 关联与验收样例
 
-`confirmed[]` 每项含 `target` 摘要及 `paths[]`。直连路径的 `via` 为空数组，间接仅经一张已确认 Ticket。`evidence` 为依据数组，`historical` 表示路径依赖历史补查。台账当前指定用 `approval_number` 判断。`candidates[]` 额外含 `reason`，不参与路径展开、会话汇总或状态判断。
+`confirmed[]` 每项含 `target` 摘要及 `paths[]`。直连路径的 `via` 为空数组，间接仅经一张已确认 Ticket。`evidence` 为依据数组，`historical` 表示路径依赖历史补查。新查询不返回 `approval_number`。`candidates[]` 额外含 `reason`，不参与路径展开、会话汇总或状态判断。
 
-日常证据为 `approval_number` 和 `ticket_meegle_link`。历史补充为 `support_topic, ticket_description_topic, meegle_record_link, meegle_topic`。同一目标按完整身份去重，保留每条路径。显式记录回链优先，话题必须同群且唯一。没有明确单号的新审批独立保留，即使借用旧话题也不补查。更正台账后按下次 Ticket 同步结果计算关系。
+每次查询直接在获准的来源快照内匹配。列表、详情、三向查询和本地只读预览共用同一套规则。
+
+- `support_topic` 对照审批的 `supportLink` 和 Ticket 的消息链接字段。按字符串核对 `chatid + threadid`，忽略参数顺序和 `thread_position`。Open ID 仅与同类完整标识匹配。拒绝只有群号、重复身份参数、跨群话题及非 Lark 或飞书来源。台账的审批号为空、变化或与链接不符都不影响结果。
+- 多次申请可各自关联同一张 Ticket。一个话题命中多张 Ticket 时只返回 `ambiguous_topic` 候选，不自动选最新工单。先判歧再过滤隐藏工单，不因隐藏而将候选升级。候选不用于推导 Meegle 和 AI 会话。
+- `ticket_meegle_link` 按工单的工作项链接核对项目、工作项类型和 ID。同一目标按完整身份去重，保留每条授权路径。审批和工作项仅经已确认的同一张可见 Ticket 互查。
+- 审批发起时间严格早于 `historyBefore` 时，如果某张 Ticket 缺少可用的消息链接，可以检查该票早期描述中的话题（`ticket_description_topic`）。工单清洗列 `lark_message_link` 可能来自描述，查询区分原字段和描述。历史单还可核对工作项的记录或话题回链（`meegle_record_link`、`meegle_topic`）。记录链接优先。回链不会沿同一 Ticket 传递给新审批。
 
 以下均为虚构数据。以请求体 `{"ref":{"kind":"lark-approval","tenantKey":"tenant","approvalCode":"definition","instanceCode":"1"}}` 为例，一条间接结果如下。
 
@@ -58,7 +63,7 @@ JSON 成功时返回 `{ok:true,data,actionRunId}`，失败时返回 `{ok:false,e
   },
   "paths": [{
     "via":[{"kind":"lark-ticket","baseId":"base","tableId":"table","recordId":"record"}],
-    "evidence":["approval_number","ticket_meegle_link"],"historical":false
+    "evidence":["support_topic","ticket_meegle_link"],"historical":false
   }]
 }
 ```
@@ -68,11 +73,11 @@ JSON 成功时返回 `{ok:true,data,actionRunId}`，失败时返回 `{ok:false,e
 | 场景 | 入口与前提 | 预期 |
 | --- | --- | --- |
 | 完整 | 实例 1、record、工作项 1 互查 | 各有两个确认目标，审批与工作项经 record 双向可达 |
-| 独立 | 实例 2 无明确单号，未纳入历史 | 两组数组为空，来源完整时 ready |
-| 待核对 | 将实例 2 纳入历史，话题同时指向 b、c | 两个 ambiguous_topic 候选，没有确认目标 |
+| 独立 | 实例 2 的话题未命中 Ticket，即使台账填有其编号 | 两组数组为空，来源完整时 ready |
+| 待核对 | 实例 2 的话题同时指向 b、c | 两个 ambiguous_topic 候选，没有确认目标 |
 | 部分失败 | 从 record 查询，审批快照读取失败 | 保留工作项 1，partial 与 approval_incomplete |
 
-## 本地接入与补全
+## 本地接入与验证
 
 沿用 `PLATFORM_SYNC_CONFIG_PATH` 或 `server/config/platform-sync.local.json`。在 `scheduler.tasks` 增加一个 `larkApprovals` 对象。该对象绑定当前应用对应的单一租户及定义。Ticket 来源和 Meegle 项目、类型必须在顶层 `larkBase`、`meegle` 中配置。实际值只保存在本地配置。示例日期仅用于演示。
 
@@ -90,7 +95,7 @@ JSON 成功时返回 `{ok:true,data,actionRunId}`，失败时返回 `{ok:false,e
 ```
 
 - 复用 `LARK_APP_ID` 与 `LARK_APP_SECRET`。审批读取无需个人平台令牌。部署前核实该应用、租户和审批定义的对应关系。通过 Octo 工作台角色授予 Approval。旧配置中的 `readers` 不参与判定。普通角色共用一份字段和附件范围，文件须同时获准对应表单、意见或留言。Admin 可看接入范围内全部内容。所有角色均受 AI 字段清单及显式附件选择限制。关联路径还要求各节点的模块权限。撤权在角色页操作，关闭 Worker 只停止采集。发起时间早于 `startAt` 的存量审批、附件和关联路径也会隐藏。
-- `scheduler.enabled` 和 `scheduler.tasks.larkApprovals.enabled` 均开启时，现有 `platform-sync-worker` 通过官方 SDK 主动建立 WebSocket 长连接。默认关闭。启动、重连和空闲期间均不自动批查审批。历史由发起时刻严格早于 `historyBefore` 判定，未配置时仅日常精确关联。
+- `scheduler.enabled` 和 `scheduler.tasks.larkApprovals.enabled` 均开启时，现有 `platform-sync-worker` 通过官方 SDK 主动建立 WebSocket 长连接。默认关闭。启动、重连和空闲期间均不自动批查审批。历史由发起时刻严格早于 `historyBefore` 判定，未配置时只匹配消息链接和正向工作项链接。
 - 正式启用前，另行获准后核实应用的长连接接收方式、`approval_instance` 和 `approval_task` 事件订阅、[目标审批定义订阅](https://open.feishu.cn/document/server-docs/approval-v4/event/function-introduction)及读取权限。Octo 不调用订阅写接口，无需开放入站回调。配置的 `tenantKey` 必须匹配事件的 `tenant_key`。同一应用只运行一个接收端，避免跨环境分流事件或覆盖连接状态。连接健康无法证明订阅配置正确。
 - 以下命令在仓库根目录运行。先指定隔离的 PostgreSQL、关闭 SSH 隧道并核对配置路径。迁移仅适用于已获准的本地库。命令不代替共享环境发布授权。
 
@@ -137,12 +142,9 @@ pnpm --dir server platform:approvals --mode changes --hours 3 --to 2026-03-01T13
 - `items[]` 包含 `instanceCode, serialNumber, status, changedAt`。状态是当前快照状态。历史窗口只限定变化时间。
 - `total, from, to, watermarkUpdatedAt, partial, stale` 说明数量和覆盖情况。无手工基线时，事件模式返回 `watermarkUpdatedAt=null, partial=true`，手工模式报 `APPROVAL_SYNC_REQUIRED`。超出已覆盖范围或存在事件积压时 `partial=true`。过期判断同上。此时不要据空结果断言没有变化。
 
-### 历史补全
+### 动态关联与只读核对
 
-历史预览和写入独立于同步。
-
-1. 先对照源平台核实 Ticket 覆盖，特别是已结束的单据。既有 Ticket 批量同步会跳过部分终态记录。先确保目标项目和类型的工作项已同步，避免把缺失的 Ticket 误判为话题唯一命中。
-2. 若 Meegle 快照缺少反向字段，在 `preview` 和 `apply` 都追加 `--read-meegle`。命令只补读已知 ID 的映射字段，按类型串行、每批至多 50 条，成功响应中漏掉的 ID 单独重试一次。
-3. 核对分界点、分类统计和候选数。`partial` 表示采集批次不完整，拒绝覆盖已有历史。`stale` 表示来源快照带过期标记。另看 `unresolvedTickets`，它单独统计历史已关联 Ticket 中有正向链接却缺少授权范围内工作项快照的数量。这些链接不生成确认关系，也不影响其他已核实的历史证据。
-4. 在已获准的隔离库使用 `pnpm --dir server platform:approvals --mode apply`。成功时按来源替换历史证据，重复执行不会追加重复关系。之前命中过的反向字段若在本次读取中缺失，补全会停止并保留原有结果。明确返回空值时才允许清除该字段的旧证据。
-5. 修订历史分界、回链来源或历史审批范围后重新预览和补全。审批集合变化或旧记录缺少集合摘要时，查询提示 `partial`，仍保留当前范围内可见的已知关系。日常新增的非历史审批不影响摘要。
+- 已有三类来源快照时无需重采、回填或启动额外 Worker。新增、更正、移除链接后，来源快照更新，下一次查询即可看到变化。未发生来源同步时不会读到外部平台的新值。
+- `pnpm --dir server platform:approvals --mode preview` 从已配置范围的全部可用审批计算 `linked`、`needsReview`、`byTopic`、`byDescription`、`withMeegle` 等统计。`unresolvedTickets` 计入已关联且有明确正向工作项链接、但缺少对应授权范围内工作项快照的 Ticket。来源缺项与过期要单独核实。
+- 仅在有授权且需要诊断历史回链字段时为预览追加 `--read-meegle`，按现有映射读取已知工作项。诊断结果仅供本次预览，在线查询只读数据库。测试环境不启动审批 Worker，不订阅事件。
+- 此版本不使用旧的 `lark_approval_history` 数据，保留已有表以便回退。旧写入命令 `--mode apply` 不再接受。没有新增表、迁移、关联检查点或定时任务，不修改 `fields_json`，不回写 Base。

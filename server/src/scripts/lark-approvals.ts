@@ -9,7 +9,7 @@ import { PostgresPlatformSyncCheckpointStore } from "../adapters/postgres/platfo
 import { preparePostgresConnection } from "../adapters/postgres/ssh-tunnel.js";
 import { createApprovalEventHealth } from "../application/services/approval-event-health.js";
 import { approvalFlowChanges } from "../application/services/approval-flow-changes.js";
-import { backfillApprovalLinks } from "../application/services/approval-links.js";
+import { previewApprovalLinks } from "../application/services/approval-links.js";
 import { createLarkApprovalSyncRuntime } from "../application/services/lark-approval-sync.factory.js";
 import { approvalScopeKey, isApprovalCheckpointPartial } from "../application/services/lark-approval-sync.service.js";
 import { DEFAULT_PLATFORM_SYNC_CONFIG_PATH, readPlatformSyncConfig, resolveLarkApprovalTask } from "../config/platform-sync-config.js";
@@ -22,7 +22,7 @@ export function approvalOptions(args: string[]) {
   } });
   const to = z.iso.datetime({ offset: true }).optional();
   return z.discriminatedUnion("mode", [
-    z.strictObject({ mode: z.enum(["preview", "apply"]), "read-meegle": z.boolean().optional() }),
+    z.strictObject({ mode: z.literal("preview"), "read-meegle": z.boolean().optional() }),
     z.strictObject({ mode: z.literal("sync"), to }),
     z.strictObject({ mode: z.literal("full"), to }),
     z.strictObject({ mode: z.literal("refresh"), "instance-code": z.string().max(200).regex(/^[a-zA-Z0-9_-]+$/) }),
@@ -52,13 +52,11 @@ async function main() {
       const events = task.enabled ? await createApprovalEventHealth(db, task).read().catch(() => undefined) : undefined;
       return approvalFlowChanges({ task, checkpoint, events, flows: await store.listFlows(task), hours: options.hours, to: options.to });
     }
-    if (!task.historyBefore || !task.tickets) throw new Error("HISTORY_SCOPE_REQUIRED");
-    const apply = options.mode === "apply";
+    if (!task.tickets) throw new Error("HISTORY_SCOPE_REQUIRED");
     const incomplete = isApprovalCheckpointPartial(checkpoint) ||
-      Date.parse(checkpoint!.watermarkUpdatedAt!) < Date.parse(task.historyBefore);
-    if (apply && incomplete) throw new Error("INCOMPLETE_HISTORY_SOURCES");
+      (!!task.historyBefore && Date.parse(checkpoint!.watermarkUpdatedAt!) < Date.parse(task.historyBefore));
     const approvals = await store.list(task);
-    const result = await backfillApprovalLinks({ db, config: task, approvals, apply,
+    const result = await previewApprovalLinks({ db, config: task, approvals,
       meegleClient: options["read-meegle"] ? new MeegleShellClient() : undefined });
     return { mode: options.mode, totals: result.totals, unresolvedTickets: result.unresolvedTickets,
       partial: incomplete || result.partial, stale: result.stale };
@@ -70,7 +68,7 @@ async function main() {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().then(result => process.stdout.write(JSON.stringify(result) + "\n")).catch(error => {
-    const allowed = ["APPROVAL_CONFIG_REQUIRED", "HISTORY_SCOPE_REQUIRED", "INCOMPLETE_HISTORY_SOURCES",
+    const allowed = ["APPROVAL_CONFIG_REQUIRED", "HISTORY_SCOPE_REQUIRED",
       "APPROVAL_INVALID_RANGE", "APPROVAL_SYNC_REQUIRED"];
     const code = allowed.includes(error.message) ? error.message : error instanceof z.ZodError ? "INVALID_OPTIONS" : "APPROVAL_COMMAND_FAILED";
     process.stderr.write(code + "\n");

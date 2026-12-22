@@ -2,9 +2,9 @@
 title: "审批同步与跨单据只读查询"
 module: platform-data
 status: in_progress
-requirement_version: 4
+requirement_version: 6
 created_on: 2026-12-17
-updated_on: 2026-12-21
+updated_on: 2026-12-22
 closed_on: null
 owner: server
 related:
@@ -14,6 +14,10 @@ related:
 # 审批同步与跨单据只读查询
 
 ## 当前交接
+
+- r6 取代 r5 的独立关系表计划。配套 [DSH #66](https://github.com/TenwaysCom/octo-dsh-plugins/issues/66) r7，在查询时按审批与 Ticket 的同群同话题匹配，不使用台账审批号。允许多次审批指向同一票，多票候选隔离。只有历史单使用早期描述和 Meegle 回链补查。基于 `5fc73b4b`，不增加迁移或同步任务。
+
+## r4 历史交接
 
 - r4 基于 #210 合并版本 `76351751`，配合 [工作台 #66](https://github.com/TenwaysCom/octo-dsh-plugins/issues/66) 核对未显示关联的审批。只增加一个获准的详情字段，保留原有授权、同步和关联规则。两端本地隔离联调通过，准备只发布测试 Web。真实账号联验待完成。
 
@@ -25,7 +29,7 @@ related:
 
 ## 目标
 
-从审批、Ticket 或工作项互查已授权的来源资料和路径。本仓库仅调整 Server 审批详情的支持群链接展示权限，配合工作台做本地隔离验证和测试环境联调。AI、业务源和生产环境保持原状。
+从审批、Ticket 或工作项互查已授权的来源资料和路径。直接使用当前快照，来源变更后下一次读取重新匹配，保留原有权限、AI 和会话边界。
 
 ## 验收标准
 
@@ -33,15 +37,19 @@ related:
 - [x] AC2 两种表单、多人节点、动作意见与留言可区分，每次审批独立。有表单权限的详情返回支持群链接，区分未填写和不可见。
 - [x] AC3 三类附件按归属和授权下载，可重新取源。
 - [x] AC4 三向查询保留完整身份、多条路径和证据，不串分支。
-- [x] AC5 历史预览可重跑，候选隔离，新单仅跟随台账。
+- [x] AC5 同群同话题匹配，忽略位置与审批号。查询与预览结果一致，多票只作候选。
 - [x] AC6 支持群链接不进入摘要、关联查询或 AI 白名单。权限先于统计，事件限定应用、租户和审批定义，来源失败保留其余结果并提示。
 - [ ] AC7 四种脱敏结果与工作台联合验证，查询无业务写回。
 
 ## 背景与范围
 
-外部数据仅允许读取，正式接入时间、授权范围与时效由环境确定。本轮仅部署测试 Web。沿用现有授权，测试环境不启动同步 Worker，不订阅事件，不做迁移、合并或生产部署。
+外部数据仅允许读取，正式接入时间、授权范围与时效由环境确定。本轮本地开发与隔离验证。沿用现有授权，不启动测试同步 Worker，不订阅事件，不做迁移、合并或部署。
 
 ## 方案与决策
+
+r6 查询仅读三类现有快照。首次导入和增量同步仍由已有来源任务负责。旧关系快照保留供回退，新查询不读写，不更新 Base 或来源字段。详见[关联规则](../../tenways-octo/lark-approval-api.md#关联与验收样例)。
+
+### 旧版设计
 
 r4 取代 r3 对支持群链接一律隐藏的约定。复用已保存的 `supportLink`，按 `form` 授权在详情顶层返回。取值参与可见详情版本计算，仅供人工核对。无需迁移或重采。
 
@@ -63,6 +71,8 @@ r4 取代 r3 对支持群链接一律隐藏的约定。复用已保存的 `suppo
 | 2026-12-21 | r4 | in_progress | `npm --prefix server run build`、`git diff --check` 及审批 HTTP、关联、客户端专项 45 项通过。链接有值、空值、撤权、可见版本、列表与关联摘要隔离和 AI 排除见 [HTTP 测试](../../../server/src/modules/platform-data/approval.controller.test.ts)。 | 仅详情响应扩展，未运行真实同步、历史写入或部署 |
 | 2026-12-21 | r4 | in_progress | DSH 的 `tests/approval-octo.integration.mjs` 通过本地 HTTP 路由验证完整、独立、候选及部分失败。Chrome 连接本地编译 Server 审批路由与工作台，已验证独立审批、已关联、空链接、普通文本与无表单权限。 | pg-mem、合成身份及单据。证据在 DSH 工作树 `.local/dev-evidence/issue-66/support-link/`。AC7 真实环境联验仍待执行。 |
 | 2026-12-21 | r4 | in_progress | Server 构建及审批控制器、关联、客户端 45 项通过。工作台 v0.3.9 隔离契约联调通过。 | 只读接口增量，测试 Web 待部署，不触发同步或订阅。 |
+| 2026-12-22 | r5 | in_progress | 试验独立关系表、历史补全与增量维护。 | 未发布，已由 r6 替代。 |
+| 2026-12-22 | r6 | in_progress | [匹配验证](../../../server/src/application/services/approval-links.test.ts)、[HTTP 路由](../../../server/src/modules/platform-data/approval.controller.test.ts) 覆盖话题、同票重提、多票冲突、改链、清空、权限收窄、部分失败和历史边界。Server 构建通过，1,930 项通过，17 项跳过。DSH 四场景隔离联调通过。 | 匿名 PostgreSQL 样本与只读线上快照预览结果一致。快照有缺项和过期标记，待登录联验。证据仅在 DSH 原 #66 工作树 `.local/dev-evidence/issue-66/relations/plan-b/`。未部署。 |
 
 ## r3 提交前复审
 

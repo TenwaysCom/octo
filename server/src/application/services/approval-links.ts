@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import type { Kysely } from "kysely";
 import type { DatabaseSchema } from "../../adapters/postgres/schema.js";
 import type { MeegleShellClient } from "../../adapters/meegle/meegle-shell-client.js";
@@ -7,7 +6,7 @@ import type { LarkApprovalTask } from "../../config/platform-sync-config.js";
 import type { ApprovalLinkInput, ApprovalRef, MeegleRef, ObjectRef, ObjectSummary, TicketRef } from "../../domain/lark-approval.js";
 import { loadLarkBaseWorkflowConfig, type LarkBaseWorkflowConfig } from "../../modules/lark-base/lark-base-workflow-config.js";
 import { parseMeegleSourceTimestamp } from "../../utils/meegle-source-time.js";
-import { currentEvidence, fieldValues, historicalEvidence, key, mappedValues, reverseFields,
+import { forwardEvidence, fieldValues, topicEvidence, key, mappedValues, reverseFields,
   type Edge, type Evidence, type Ticket, type WorkItem } from "./approval-link-evidence.js";
 
 type Input = {
@@ -21,27 +20,13 @@ export type LinkPath = { via: TicketRef[]; evidence: Evidence[]; historical: boo
 type Target = { ref: ObjectRef; paths: LinkPath[] };
 type Candidate = Target & { reason: string };
 
-function indexLinks(current: Edge[], history: Edge[], historicalApprovals: Set<string>) {
-  const designated = new Map<string, Set<string>>();
-  for (const edge of current) {
-    if (edge.reason) continue;
-    const targets = designated.get(key(edge.target)) ?? new Set<string>();
-    targets.add(key(edge.ticket));
-    designated.set(key(edge.target), targets);
-  }
-
+function indexLinks(edges: Edge[], historicalApprovals: Set<string>) {
   // Coalesce corroborating evidence for a single pair. Ambiguous paths never
   // propagate, even if only one of their endpoints remains visible later.
   const pairs = new Map<string, { ticket: TicketRef; target: ApprovalRef | MeegleRef; evidence: Set<Evidence>; reason?: string }>();
-  for (const edge of [...current, ...history]) {
-    const id = key(edge.target);
-    const ticketKey = key(edge.ticket);
-    const pairKey = JSON.stringify([id, ticketKey]);
-    let reason = edge.reason;
-    if (edge.target.kind === "lark-approval" && edge.evidence !== "approval_number" && designated.has(id)) {
-      if (reason === "ambiguous_topic") continue;
-      if (!designated.get(id)!.has(ticketKey)) reason = "conflicting_approval_number";
-    }
+  for (const edge of edges) {
+    const pairKey = JSON.stringify([key(edge.target), key(edge.ticket)]);
+    const { reason } = edge;
     const pair = pairs.get(pairKey);
     if (pair && !pair.reason && reason) continue;
     if (!pair || (pair.reason && !reason)) {
@@ -74,7 +59,7 @@ function indexLinks(current: Edge[], history: Edge[], historicalApprovals: Set<s
   const historicalTickets = new Set<string>();
   for (const { ticket, target, evidence, reason } of pairs.values()) {
     if (target.kind !== "lark-approval") continue;
-    const path = { via: [], evidence: [...evidence], historical: !evidence.has("approval_number") };
+    const path = { via: [], evidence: [...evidence], historical: evidence.has("ticket_description_topic") };
     connect(ticket, target, path, reason);
     if (!reason) {
       if (historicalApprovals.has(key(target))) historicalTickets.add(key(ticket));
@@ -113,7 +98,7 @@ function indexLinks(current: Edge[], history: Edge[], historicalApprovals: Set<s
 
 const asIso = (value: number | undefined) => value === undefined || !Number.isFinite(new Date(value).valueOf()) ? null : new Date(value).toISOString();
 
-async function readSources(input: Input, history: boolean, client?: Pick<MeegleShellClient, "getWorkitemDetails">) {
+async function readSources(input: Input, client?: Pick<MeegleShellClient, "getWorkitemDetails">) {
   const { config } = input;
   const store = new ApprovalLinksStore(input.db);
   const source = config.tickets;
@@ -122,10 +107,12 @@ async function readSources(input: Input, history: boolean, client?: Pick<MeegleS
   const baseUrl = process.env.MEEGLE_BASE_URL || "https://project.larksuite.com";
   const origin = URL.canParse(baseUrl) && new URL(baseUrl).protocol === "https:" ? new URL(baseUrl).origin : "";
   const approvals = input.approvals.filter(({ ref }) => ref.tenantKey === config.tenantKey && ref.approvalCode === config.approvalCode);
-  const old = approvals.filter(item => config.historyBefore && Date.parse(item.startedAt) < Date.parse(config.historyBefore));
+  const historicalApprovals = new Set(approvals
+    .filter(item => config.historyBefore && Date.parse(item.startedAt) < Date.parse(config.historyBefore))
+    .map(item => key(item.ref)));
+  const history = !!source && historicalApprovals.size > 0;
   const summaries = new Map<string, ObjectSummary>();
   const tickets: Ticket[] = [];
-  const topicSources: Ticket[] = [];
   const workItems: WorkItem[] = [];
   const workItemPaths = new Set<string>();
   const health = { partial: !!config.meegle.length && !origin, stale: false, ticketsAvailable: false, meegleAvailable: false };
@@ -135,20 +122,17 @@ async function readSources(input: Input, history: boolean, client?: Pick<MeegleS
   const readTickets = async () => {
     if (!source) return;
     const [rows, checkpoint] = await Promise.all([
-      store.tickets(source, history), store.checkpoint("lark", source.baseId + "/" + source.tableId).catch(markPartial),
+      store.tickets(source), store.checkpoint("lark", source.baseId + "/" + source.tableId).catch(markPartial),
     ]);
-    health.ticketsAvailable = !!rows.length || !!checkpoint?.last_success_at;
-    health.partial ||= !health.ticketsAvailable || !!checkpoint?.last_error;
+    health.partial ||= !!checkpoint?.last_error;
     for (const row of rows) {
       const ref: TicketRef = { kind: "lark-ticket", baseId: source.baseId, tableId: source.tableId, recordId: row.record_id };
-      const fields = row.fields_json && JSON.parse(row.fields_json);
-      const forward = [row.forward, row.forward_en, row.forward_legacy].find(value => fieldValues(value).length);
-      const ticket = { ref, serials: fieldValues(row.serial), forward, fields, sharedUrl: row.octo_url ?? row.shared_url };
-      // A hidden branch still disqualifies an ambiguous topic. Exclude its
-      // identity from summaries, aggregate counts and persisted evidence.
-      if (history) topicSources.push(ticket);
+      // The cleaned URL can be inferred from a description. Check the original
+      // message fields so only historical applications can use that fallback.
+      const fields: Record<string, unknown> = JSON.parse(row.fields_json);
+      const forward = [fields["meegle链接"], fields["Meegle Link"], fields.meegleLink].find(value => fieldValues(value).length);
+      tickets.push({ ref, forward, fields, sharedUrl: row.octo_url ?? row.shared_url });
       if (row.deleted_at) continue;
-      tickets.push(ticket);
       const time = row.source_updated_at;
       summaries.set(key(ref), { ref, displayNo: row.ticket_number || row.record_id, title: row.title, status: row.ticket_status,
         updatedAt: time ? asIso(/^\d+$/.test(time) ? Number(time) : Date.parse(time)) : null,
@@ -156,6 +140,8 @@ async function readSources(input: Input, history: boolean, client?: Pick<MeegleS
           + "/record/" + encodeURIComponent(ref.recordId) });
       health.stale ||= row.stale;
     }
+    health.ticketsAvailable = !!rows.length || !!checkpoint?.last_success_at;
+    health.partial ||= !health.ticketsAvailable;
   };
 
   const readType = async (projectKey: string, workItemTypeKey: string) => {
@@ -170,7 +156,7 @@ async function readSources(input: Input, history: boolean, client?: Pick<MeegleS
     health.partial ||= !usableSlug;
     for (const type of [slug, workItemTypeKey]) workItemPaths.add("/" + projectKey + "/" + type + "/detail");
     const detail = new Map<string, Record<string, unknown>>();
-    if (client) {
+    if (history && client) {
       const fields = [...records, ...messages].filter(name => !["Lark Record Link", "Lark Message Link"].includes(name));
       if (!fields.length) health.partial = true;
       for (let start = 0; fields.length && start < rows.length; start += 50) {
@@ -203,8 +189,7 @@ async function readSources(input: Input, history: boolean, client?: Pick<MeegleS
           + "/detail/" + encodeURIComponent(ref.workItemId) : null });
       health.stale ||= row.stale;
     }
-    // Old sync projections may omit the link fields entirely. Do not replace
-    // verified back-links with a supposed empty result from such a snapshot.
+    // An omitted reverse projection cannot establish that no historical link exists.
     if (history && rows.length && !client && !projected) health.partial = true;
   };
 
@@ -213,52 +198,33 @@ async function readSources(input: Input, history: boolean, client?: Pick<MeegleS
   const readScope = async ([id, scope]: [string, { projectKey: string; type: string }]) => {
     await readType(scope.projectKey, scope.type).catch(() => { unavailableTypes.add(id); markPartial(); });
   };
+  const ticketsFailed = () => {
+    // A partially parsed table cannot establish uniqueness.
+    tickets.length = 0;
+    summaries.forEach(({ ref }, id) => { if (ref.kind === "lark-ticket") summaries.delete(id); });
+    markPartial();
+  };
   if (client) {
-    await readTickets().catch(markPartial);
+    await readTickets().catch(ticketsFailed);
     for (const entry of scopes) await readScope(entry);
   } else {
-    await Promise.all([readTickets().catch(markPartial), ...[...scopes].map(readScope)]);
+    await Promise.all([readTickets().catch(ticketsFailed), ...[...scopes].map(readScope)]);
   }
   workItems.sort((a, b) => key(a.ref).localeCompare(key(b.ref)));
-  const { edges: current, unresolved } = currentEvidence(approvals, tickets, workItems, origin, workItemPaths);
-  return { health, summaries, tickets, topicSources, workItems, store, workflow, current, old, unresolved,
+  const visible = tickets.filter(ticket => summaries.has(key(ticket.ref)));
+  const { edges, unresolved } = forwardEvidence(visible, workItems, origin, workItemPaths);
+  if (health.ticketsAvailable) {
+    for (const edge of topicEvidence(approvals, tickets, workItems, historicalApprovals, workflow)) {
+      if (summaries.has(key(edge.ticket))) edges.push(edge);
+    }
+  }
+  return { health, summaries, approvals, graph: indexLinks(edges, historicalApprovals), unresolved,
     typeAvailable: (ref: MeegleRef) => !unavailableTypes.has(JSON.stringify([ref.projectKey, ref.workItemTypeKey])) };
 }
 
-// A cutoff alone cannot tell whether an earlier import covered every old instance.
-// Include unlinked approvals too, without storing their identities a second time.
-function historyCoverage(ids: Set<string>) {
-  return createHash("sha256").update(JSON.stringify([...ids].sort())).digest("hex");
-}
-
-function readEvidence(json: string): { edges: Edge[]; coverage?: string } {
-  const saved = JSON.parse(json);
-  return Array.isArray(saved) ? { edges: saved } : saved;
-}
-
 export async function loadApprovalLinks(input: Input) {
-  const { config } = input;
-  const { health, summaries, store, current, old, unresolved, typeAvailable } = await readSources(input, false);
-  const historicalApprovals = new Set(old.map(item => key(item.ref)));
-  let history: Edge[] = [];
-  let historyAvailable = !old.length;
-  if (config.tickets && old.length && health.ticketsAvailable) {
-    try {
-      const row = await store.readHistory({ ...config, ...config.tickets });
-      if (!row || Date.parse(row.cutoff) !== Date.parse(config.historyBefore!)) health.partial = true;
-      else {
-        const saved = readEvidence(row.edges_json);
-        history = saved.edges.filter(edge => summaries.has(key(edge.ticket))
-          && (edge.target.kind === "lark-approval" ? historicalApprovals.has(key(edge.target)) : summaries.has(key(edge.target))));
-        historyAvailable = saved.coverage === historyCoverage(historicalApprovals);
-        health.partial ||= !historyAvailable;
-      }
-    } catch {
-      health.partial = true;
-    }
-  }
-  const graph = indexLinks(current, history, historicalApprovals);
-  return { ...graph, ...health, typeAvailable, historyAvailable,
+  const { health, summaries, graph, unresolved, typeAvailable } = await readSources(input);
+  return { ...graph, ...health, typeAvailable,
     hasUnresolvedLink(ref: ObjectRef) {
       if (ref.kind === "lark-ticket") return unresolved.has(key(ref));
       return ref.kind === "lark-approval" && graph.related(ref).confirmed.some(t => unresolved.has(key(t.ref)));
@@ -266,34 +232,17 @@ export async function loadApprovalLinks(input: Input) {
     summary: (ref: ObjectRef) => summaries.get(key(ref)) };
 }
 
-export async function backfillApprovalLinks(input: Input & { apply: boolean; meegleClient?: Pick<MeegleShellClient, "getWorkitemDetails"> }) {
-  const { config } = input;
-  if (!config.historyBefore || !config.tickets) throw new Error("HISTORY_SCOPE_REQUIRED");
-  const { health, summaries, tickets, topicSources, workItems, store, workflow, old, current, unresolved } =
-    await readSources(input, true, input.meegleClient);
-  const history = historicalEvidence(old, topicSources, workItems, workflow).filter(edge => summaries.has(key(edge.ticket)));
-  // Both snapshot and CLI reads can return the item without the requested field.
-  // An explicit null clears a prior link; a missing field cannot establish that.
-  const previous = await store.readHistory({ ...config, ...config.tickets });
-  const fields = new Map(workItems.map(item => [key(item.ref), item.fields]));
-  for (const edge of previous ? readEvidence(previous.edges_json).edges : []) {
-    if (edge.target.kind !== "meegle-workitem") continue;
-    const names = reverseFields(workflow, edge.target.workItemTypeKey);
-    const expected = edge.evidence === "meegle_topic" ? names.messages : names.records;
-    if (!mappedValues(fields.get(key(edge.target)) ?? {}, expected).length) health.partial = true;
-  }
-  const historicalApprovals = new Set(old.map(item => key(item.ref)));
-  const graph = indexLinks(current, history, historicalApprovals);
-  const rows = old.map(({ ref }) => ({ ref, ...graph.related(ref) }));
+export async function previewApprovalLinks(input: Input & { meegleClient?: Pick<MeegleShellClient, "getWorkitemDetails"> }) {
+  if (!input.config.tickets) throw new Error("HISTORY_SCOPE_REQUIRED");
+  const { health, approvals, graph, unresolved } = await readSources(input, input.meegleClient);
+  const rows = approvals.map(({ ref }) => ({ ref, ...graph.related(ref) }));
   const ticketIds = new Set<string>(), itemIds = new Set<string>();
-  const numbers = new Map(tickets.map(ticket => [key(ticket.ref), ticket.serials]));
   const totals = { approvals: rows.length, linked: 0, tickets: 0, withMeegle: 0, workItems: 0, needsReview: 0,
-    byNumber: 0, byTopic: 0, byDescription: 0, otherNumber: 0, reverseOnly: 0 };
+    byTopic: 0, byDescription: 0, reverseOnly: 0 };
   for (const row of rows) {
     const evidence = row.confirmed.flatMap(target => target.paths.flatMap(path => path.evidence));
     if (row.candidates.length) totals.needsReview++;
-    if (evidence.includes("approval_number")) totals.byNumber++;
-    else if (evidence.includes("support_topic")) totals.byTopic++;
+    if (evidence.includes("support_topic")) totals.byTopic++;
     else if (evidence.includes("ticket_description_topic")) totals.byDescription++;
     if (!row.confirmed.length) continue;
     totals.linked++;
@@ -302,17 +251,10 @@ export async function backfillApprovalLinks(input: Input & { apply: boolean; mee
       totals.withMeegle++;
       if (!evidence.includes("ticket_meegle_link")) totals.reverseOnly++;
     }
-    if (!evidence.includes("approval_number") && row.confirmed.some(target => numbers.get(key(target.ref))?.length)) totals.otherNumber++;
     for (const { ref } of row.confirmed) (ref.kind === "meegle-workitem" ? itemIds : ticketIds).add(key(ref));
   }
   totals.tickets = ticketIds.size;
   totals.workItems = itemIds.size;
-  if (input.apply) {
-    if (!old.length || health.partial) throw new Error("INCOMPLETE_HISTORY_SOURCES");
-    const scoped = history.filter(edge => edge.target.kind === "lark-approval" || ticketIds.has(key(edge.ticket)));
-    const saved = { edges: scoped, coverage: historyCoverage(historicalApprovals) };
-    await store.saveHistory({ ...config, ...config.tickets }, config.historyBefore, JSON.stringify(saved));
-  }
   const unresolvedTickets = [...ticketIds].filter(id => unresolved.has(id)).length;
   return { totals, rows, unresolvedTickets, partial: health.partial, stale: health.stale };
 }
