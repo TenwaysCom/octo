@@ -1,5 +1,6 @@
+import { testAccess } from "../lark-auth/workspace-fixtures.test-support.js";
 import { createTicketFieldSubmissionController } from "./lark-ticket-field-submission.controller.js";
-const session = { ok: true, masterUserId: "user", baseUrl: "https://open.larksuite.com", role: "pm", user: {} };
+const session = { ok: true, masterUserId: "user", baseUrl: "https://open.larksuite.com", workspaceAccess: testAccess({ ticket: 2, meegle: 1 }), user: {} };
 const payload = { baseId: "base", tableId: "table", expectedUserId: "user", submissionId: "a2c55ced-71da-4145-ad62-ce9ed9c9a363", actionRunId: "run", changes: [{ field: "priority", value: "P3", expected: { value: "P1" } }] };
 function fixture(auth = session) {
   const service = { submit: vi.fn().mockResolvedValue({ state: "saved" }), get: vi.fn().mockResolvedValue({}),
@@ -30,7 +31,7 @@ describe("Ticket field submission controller", () => {
     expect(f.service.submit).not.toHaveBeenCalled();
   });
   it.each(["get", "reconcile", "retrySync", "snapshot", "submit"] as const)("protects %s with platformSync permission", async (operation) => {
-    const f = fixture({ ...session, role: "dev" });
+    const f = fixture({ ...session, workspaceAccess: testAccess({ ticket: 1 }) });
     expect(await f.controller(operation, { recordId: "record", payload })).toMatchObject({ statusCode: 403 });
     for (const fn of Object.values(f.service)) expect(fn).not.toHaveBeenCalled();
   });

@@ -1,3 +1,4 @@
+import { testAccess } from "../lark-auth/workspace-fixtures.test-support.js";
 import {
   createWebGitHubPullRequestPreviewController,
   createWebMeeglePullRequestLinkController,
@@ -77,7 +78,7 @@ describe("web platform data controller", () => {
     };
     const controller = createWebMeeglePullRequestLinkController({
       service,
-      ensureSession: vi.fn().mockResolvedValue({ ok: true, role: "dev", user: {} }),
+      ensureSession: vi.fn().mockResolvedValue({ ok: true, workspaceAccess: testAccess({ ticket: 1, github: 2, meegle: 1 }), user: {} }),
     });
 
     await expect(controller.listCandidates({
@@ -125,7 +126,7 @@ describe("web platform data controller", () => {
     };
     const controller = createWebMeeglePullRequestLinkController({
       service,
-      ensureSession: vi.fn().mockResolvedValue({ ok: true, role: "dev", user: {} }),
+      ensureSession: vi.fn().mockResolvedValue({ ok: true, workspaceAccess: testAccess({ ticket: 1, github: 2, meegle: 1 }), user: {} }),
     });
 
     const result = await controller.link({
@@ -166,7 +167,7 @@ describe("web platform data controller", () => {
     const service = { listMeegleSprintHistory: vi.fn().mockResolvedValue(history) };
     const controller = createWebMeegleSprintHistoryController({
       service,
-      ensureSession: vi.fn().mockResolvedValue({ ok: true, role: "dev", user: {} }),
+      ensureSession: vi.fn().mockResolvedValue({ ok: true, workspaceAccess: testAccess({ ticket: 1, github: 1, meegle: 1 }), user: {} }),
     });
 
     await expect(controller({ cookieHeader: "octo_web_session=session-token" })).resolves.toEqual({
@@ -232,7 +233,7 @@ describe("web platform data controller", () => {
       githubPullRequests: [],
       syncedAt: "2026-08-09T00:00:00.000Z",
     }], total: 1 }) };
-    const ensureSession = vi.fn().mockResolvedValue({ ok: true, role: "dev", meegleUserKey: "member-me", user: {} });
+    const ensureSession = vi.fn().mockResolvedValue({ ok: true, workspaceAccess: testAccess({ ticket: 1, github: 1, meegle: 1 }), meegleUserKey: "member-me", user: {} });
     const controller = createWebPlatformDataController({ service, ensureSession });
 
     const result = await controller({
@@ -275,7 +276,7 @@ describe("web platform data controller", () => {
     const service = { list: vi.fn() };
     const controller = createWebPlatformDataController({
       service,
-      ensureSession: vi.fn().mockResolvedValue({ ok: true, role: "dev", user: {} }),
+      ensureSession: vi.fn().mockResolvedValue({ ok: true, workspaceAccess: testAccess({ ticket: 1, github: 1, meegle: 1 }), user: {} }),
     });
 
     await expect(controller({
@@ -293,7 +294,7 @@ describe("web platform data controller", () => {
     const service = { list: vi.fn().mockResolvedValue({ items: [], total: 0 }) };
     const controller = createWebPlatformDataController({
       service,
-      ensureSession: vi.fn().mockResolvedValue({ ok: true, role: "dev", user: {} }),
+      ensureSession: vi.fn().mockResolvedValue({ ok: true, workspaceAccess: testAccess({ ticket: 1, github: 1, meegle: 1 }), user: {} }),
     });
 
     await expect(controller({
@@ -332,7 +333,7 @@ describe("web platform data controller", () => {
     const service = { list: vi.fn().mockResolvedValue({ items: [{ recordId: "rec-1" }], total: 2 }) };
     const controller = createWebPlatformDataController({
       service,
-      ensureSession: vi.fn().mockResolvedValue({ ok: true, role: "dev", user: {} }),
+      ensureSession: vi.fn().mockResolvedValue({ ok: true, workspaceAccess: testAccess({ ticket: 1, github: 1, meegle: 1 }), user: {} }),
     });
 
     await expect(controller({
@@ -364,7 +365,7 @@ describe("web platform data controller", () => {
     const service = { list: vi.fn() };
     const controller = createWebPlatformDataController({
       service,
-      ensureSession: vi.fn().mockResolvedValue({ ok: true, role: "dev", user: {} }),
+      ensureSession: vi.fn().mockResolvedValue({ ok: true, workspaceAccess: testAccess({ ticket: 1, github: 1, meegle: 1 }), user: {} }),
     });
 
     await expect(controller({
@@ -426,7 +427,7 @@ describe("web platform data controller", () => {
     }], total: 1 }) };
     const controller = createWebPlatformDataController({
       service,
-      ensureSession: vi.fn().mockResolvedValue({ ok: true, role: "devops", user: {} }),
+      ensureSession: vi.fn().mockResolvedValue({ ok: true, workspaceAccess: testAccess({ ticket: 2, meegle: 1, github: 2, sync: 2 }), user: {} }),
     });
 
     await expect(controller({
@@ -478,7 +479,7 @@ describe("web platform data controller", () => {
     const service = { getGitHubPullRequestPreview: vi.fn().mockResolvedValue(preview) };
     const controller = createWebGitHubPullRequestPreviewController({
       service,
-      ensureSession: vi.fn().mockResolvedValue({ ok: true, role: "dev", user: {} }),
+      ensureSession: vi.fn().mockResolvedValue({ ok: true, workspaceAccess: testAccess({ ticket: 1, github: 1, meegle: 1 }), user: {} }),
     });
 
     await expect(controller({
@@ -492,7 +493,7 @@ describe("web platform data controller", () => {
     const service = { getGitHubPullRequestPreview: vi.fn().mockResolvedValue(undefined) };
     const controller = createWebGitHubPullRequestPreviewController({
       service,
-      ensureSession: vi.fn().mockResolvedValue({ ok: true, role: "dev", user: {} }),
+      ensureSession: vi.fn().mockResolvedValue({ ok: true, workspaceAccess: testAccess({ ticket: 1, github: 1, meegle: 1 }), user: {} }),
     });
 
     await expect(controller({ cookieHeader: "octo_web_session=session-token", query: { owner: "bad/owner", repo: "repo", pullNumber: "1" } }))
@@ -505,7 +506,7 @@ describe("web platform data controller", () => {
     const service = { list: vi.fn() };
     const controller = createWebPlatformDataController({
       service,
-      ensureSession: vi.fn().mockResolvedValue({ ok: true, role: "dev", user: {} }),
+      ensureSession: vi.fn().mockResolvedValue({ ok: true, workspaceAccess: testAccess({ ticket: 1, github: 1, meegle: 1 }), user: {} }),
     });
 
     await expect(controller({
@@ -523,7 +524,7 @@ describe("web platform data controller", () => {
     const service = { list: vi.fn() };
     const controller = createWebPlatformDataController({
       service,
-      ensureSession: vi.fn().mockResolvedValue({ ok: true, role: "viewer", user: {} }),
+      ensureSession: vi.fn().mockResolvedValue({ ok: true, workspaceAccess: testAccess({}), user: {} }),
     });
 
     await expect(controller({
@@ -541,7 +542,7 @@ describe("web platform data controller", () => {
 it("uses the authenticated reviewer for My evals, including paged requests", async () => {
   const service = { list: vi.fn().mockResolvedValue({ items: [], total: 0 }) };
   const controller = createWebPlatformDataController({ service,
-    ensureSession: vi.fn().mockResolvedValue({ ok: true, role: "dev", masterUserId: "alice", user: {} }) });
+    ensureSession: vi.fn().mockResolvedValue({ ok: true, workspaceAccess: testAccess({ ticket: 1, github: 1, meegle: 1 }), masterUserId: "alice", user: {} }) });
   expect((await controller({ kind: "lark-tickets", cookieHeader: "session", query: { quickFilter: "my-evals", offset: "20" } })).statusCode).toBe(200);
   expect(service.list).toHaveBeenCalledWith("lark-tickets", expect.any(Number), {
     larkTickets: { quickFilter: "my-evals", evalReviewerId: "alice", offset: 20 },

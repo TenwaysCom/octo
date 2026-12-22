@@ -1,9 +1,10 @@
+import { testAccess } from "../lark-auth/workspace-fixtures.test-support.js";
 import { createWebLarkTicketController, registerWebLarkTicketRoutes } from "./lark-ticket.controller.js";
 import { LarkTicketError } from "../../application/services/lark-ticket.service.js";
 
 describe("web Lark Ticket controller", () => {
   const deletionInput = { cookieHeader: "octo_web_session=s", recordId: "rec_1", body: { baseId: "app_1", tableId: "tbl_1", actionRunId: "delete-run" } };
-  const pmSession = { ok: true, role: "pm", masterUserId: "server-user", baseUrl: "https://open.larksuite.com", user: {} };
+  const pmSession = { ok: true, workspaceAccess: testAccess({ ticket: 2, meegle: 1 }), masterUserId: "server-user", baseUrl: "https://open.larksuite.com", user: {} };
 
   it("registers the local deletion endpoint", () => {
     const app = { post: vi.fn(), get: vi.fn(), put: vi.fn() };
@@ -21,7 +22,7 @@ describe("web Lark Ticket controller", () => {
   });
 
   it.each([
-    [{ ok: false, errorCode: "UNAUTHENTICATED" }, 401], [{ ...pmSession, role: "dev" }, 403],
+    [{ ok: false, errorCode: "UNAUTHENTICATED" }, 401], [{ ...pmSession, workspaceAccess: testAccess({ ticket: 1 }) }, 403],
   ])("denies unauthorized deletion (%#)", async (session, statusCode) => {
     const service = { markDeleted: vi.fn() };
     const controller = createWebLarkTicketController({ service: service as never, resolveSession: vi.fn().mockResolvedValue(session) });
@@ -38,7 +39,7 @@ describe("web Lark Ticket controller", () => {
     const service = { loadSharedUrl: vi.fn().mockResolvedValue({ sharedUrl: "https://example.larksuite.com/base/app_1?record=rec_1" }) };
     const controller = createWebLarkTicketController({
       service: service as never,
-      resolveSession: vi.fn().mockResolvedValue({ ok: true, masterUserId: "user_1", baseUrl: "https://open.larksuite.com", user: {} }),
+      resolveSession: vi.fn().mockResolvedValue({ ok: true, workspaceAccess: testAccess({ ticket: 1 }), masterUserId: "user_1", baseUrl: "https://open.larksuite.com", user: {} }),
     });
 
     await expect(controller.loadSharedUrl({
@@ -76,7 +77,7 @@ describe("web Lark Ticket controller", () => {
     };
     const controller = createWebLarkTicketController({
       threadStore: threadStore as never,
-      resolveSession: vi.fn().mockResolvedValue({ ok: true, masterUserId: "user_1", baseUrl: "https://open.larksuite.com", user: {} }),
+      resolveSession: vi.fn().mockResolvedValue({ ok: true, workspaceAccess: testAccess({ ticket: 1 }), masterUserId: "user_1", baseUrl: "https://open.larksuite.com", user: {} }),
     });
 
     await expect(controller.loadPreparedMessages({
@@ -99,7 +100,7 @@ describe("web Lark Ticket controller", () => {
     };
     const controller = createWebLarkTicketController({
       analysisService: analysisService as never,
-      resolveSession: vi.fn().mockResolvedValue({ ok: true, masterUserId: "user_1", baseUrl: "https://open.larksuite.com", user: {} }),
+      resolveSession: vi.fn().mockResolvedValue({ ok: true, workspaceAccess: testAccess({ ticket: 2 }), masterUserId: "user_1", baseUrl: "https://open.larksuite.com", user: {} }),
     });
     const body = {
       baseId: "app_1",
@@ -137,7 +138,7 @@ describe("web Lark Ticket controller", () => {
 it("binds Eval creation, draft saves and My evals to the Web identity", async () => {
   const service = { create: vi.fn().mockResolvedValue({ id: "s" }), update: vi.fn().mockResolvedValue({ id: "s" }), list: vi.fn().mockResolvedValue([]) };
   const controller = createWebLarkTicketController({ evalDatasetService: service as never,
-    resolveSession: vi.fn().mockResolvedValue({ ok: true, masterUserId: "alice", role: "dev", user: { larkName: "Alice" } }) });
+    resolveSession: vi.fn().mockResolvedValue({ ok: true, masterUserId: "alice", workspaceAccess: testAccess({ ticket: 2 }), user: { larkName: "Alice" } }) });
   expect((await controller.createEvalSample({ cookieHeader: "session", recordId: "r", body: { baseId: "b", tableId: "t", actionRunId: "create" } })).statusCode).toBe(200);
   expect(service.create).toHaveBeenCalledWith(expect.objectContaining({ reviewer: { id: "alice", name: "Alice" } }));
   expect((await controller.updateEvalSample({ cookieHeader: "session", sampleId: "s", body: { datasetStatus: "draft", actionRunId: "save", expectedUpdatedAt: "2026-09-21T00:00:00.000Z" } })).statusCode).toBe(200);
@@ -159,7 +160,7 @@ it("rejects unauthenticated Eval reads and writes before accessing the dataset",
 
 it("protects Shadow evaluation with page permission and server identity, including scoped reads", async () => {
   const service = { createShadow: vi.fn().mockResolvedValue({ id: "s" }), loadShadow: vi.fn().mockResolvedValue({ sample: null }), list: vi.fn().mockResolvedValue([]) };
-  const session = vi.fn().mockResolvedValue({ ok: true, masterUserId: "alice", role: "dev", user: { larkName: "Alice" } });
+  const session = vi.fn().mockResolvedValue({ ok: true, masterUserId: "alice", workspaceAccess: testAccess({ ticket: 2 }), user: { larkName: "Alice" } });
   const controller = createWebLarkTicketController({ evalDatasetService: service as never, resolveSession: session });
   const body = { baseId: "b", tableId: "t", outputVersion: "a".repeat(64), actionRunId: "run", datasetStatus: "badcase", failureLabels: ["fact_incorrect"], notes: "环境错误" };
   expect((await controller.createShadowEvalSample({ cookieHeader: "session", recordId: "r", body })).statusCode).toBe(200);
@@ -169,11 +170,20 @@ it("protects Shadow evaluation with page permission and server identity, includi
   expect(service.list).toHaveBeenCalledWith("alice", false, { baseId: "b", tableId: "t", recordId: "r" });
   expect((await controller.listEvalSamples({ cookieHeader: "session", query: { baseId: "b" } })).statusCode).toBe(400);
   expect((await controller.createShadowEvalSample({ cookieHeader: "session", recordId: "r", body: { ...body, reviewerId: "forged" } })).statusCode).toBe(400);
-  session.mockResolvedValue({ ok: true, masterUserId: "bob", role: "viewer", user: {} });
+  session.mockResolvedValue({ ok: true, masterUserId: "bob", workspaceAccess: testAccess({}), user: {} });
   const denied = await controller.createShadowEvalSample({ cookieHeader: "session", recordId: "r", body });
   expect(denied.statusCode).toBe(403);
   expect(denied.body).toMatchObject({ error: { actionRunId: "run", layer: "server", module: "lark-ticket-eval-dataset", stage: "server.eval-dataset.auth" } });
   expect((await controller.loadShadowEvalSample({ cookieHeader: "session", recordId: "r", query: {} })).statusCode).toBe(403);
   expect((await controller.updateEvalSample({ cookieHeader: "session", sampleId: "s", body: {} })).statusCode).toBe(403);
   expect(service.createShadow).toHaveBeenCalledTimes(1);
+});
+
+it("refuses writes for Ticket basic access regardless of legacy role name", async () => {
+  const controller = createWebLarkTicketController({ resolveSession: vi.fn().mockResolvedValue({
+    ok: true, role: "admin", workspaceAccess: testAccess({ ticket: 1, sync: 2 }), masterUserId: "alice", user: {},
+  }) });
+  const input = { cookieHeader: "session", recordId: "r", body: {} };
+  expect((await controller.createEvalSample(input)).statusCode).toBe(403);
+  expect((await controller.markDeleted(input)).statusCode).toBe(403);
 });

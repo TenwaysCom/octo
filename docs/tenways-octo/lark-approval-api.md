@@ -1,6 +1,6 @@
 # 审批与单据关联只读 API v1
 
-所有路径前缀为 `/api/web/platform-data`。调用方使用当前用户的 Octo Web session。服务端逐次校验有效用户、平台列表角色、租户与本地授权。不要使用 `master-user-id` 代替登录。工作台还需按团队、来源和路径过滤，再计算数量。关联不授予访问权。
+所有路径前缀为 `/api/web/platform-data`。调用方使用当前用户的 Octo Web session。服务端逐次校验有效用户、模块权限、租户与接入范围。不要使用 `master-user-id` 代替登录。工作台还需按团队、来源和路径过滤，再计算数量。关联不授予访问权。
 
 ## 对象和返回格式
 
@@ -90,18 +90,11 @@ JSON 成功时返回 `{ok:true,data,actionRunId}`，失败时返回 `{ok:false,e
   "historyBefore": "2026-02-01T00:00:00Z",
   "intervalMinutes": 10,
   "tickets": {"baseId": "base", "tableId": "table"},
-  "meegle": [{"projectKey": "project", "workItemTypeKeys": ["story"]}],
-  "readers": [{
-    "masterUserId": "user",
-    "sources": ["lark-approval", "lark-ticket", "meegle-workitem"],
-    "fields": ["form", "people", "opinions", "comments"],
-    "attachments": ["form", "timeline", "comment"],
-    "aiAllowedFields": []
-  }]
+  "meegle": [{"projectKey": "project", "workItemTypeKeys": ["story"]}]
 }
 ```
 
-- 复用 `LARK_APP_ID` 与 `LARK_APP_SECRET`。审批读取无需个人平台令牌。部署前核实该应用、租户和审批定义的对应关系。每名读者一条授权，按所列来源种类覆盖已配置范围。默认无人可读。文件须同时获准对应表单、意见或留言。撤权应删除对应授权，关闭 Worker 只停止采集。发起时间早于 `startAt` 的存量审批、附件和关联路径也会隐藏。
+- 复用 `LARK_APP_ID` 与 `LARK_APP_SECRET`。审批读取无需个人平台令牌。部署前核实该应用、租户和审批定义的对应关系。通过 Octo 工作台角色授予 Approval。旧配置中的 `readers` 不参与判定。普通角色共用一份字段和附件范围，文件须同时获准对应表单、意见或留言。Admin 可看接入范围内全部内容。所有角色均受 AI 字段清单及显式附件选择限制。关联路径还要求各节点的模块权限。撤权在角色页操作，关闭 Worker 只停止采集。发起时间早于 `startAt` 的存量审批、附件和关联路径也会隐藏。
 - `scheduler.enabled` 和 `scheduler.tasks.larkApprovals.enabled` 均开启时，现有 `platform-sync-worker` 通过官方 SDK 主动建立 WebSocket 长连接。默认关闭。启动、重连和空闲期间均不自动批查审批。历史由发起时刻严格早于 `historyBefore` 判定，未配置时只匹配消息链接和正向工作项链接。
 - 正式启用前，另行获准后核实应用的长连接接收方式、`approval_instance` 和 `approval_task` 事件订阅、[目标审批定义订阅](https://open.feishu.cn/document/server-docs/approval-v4/event/function-introduction)及读取权限。Octo 不调用订阅写接口，无需开放入站回调。配置的 `tenantKey` 必须匹配事件的 `tenant_key`。同一应用只运行一个接收端，避免跨环境分流事件或覆盖连接状态。连接健康无法证明订阅配置正确。
 - 以下命令在仓库根目录运行。先指定隔离的 PostgreSQL、关闭 SSH 隧道并核对配置路径。迁移仅适用于已获准的本地库。命令不代替共享环境发布授权。

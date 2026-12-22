@@ -1,3 +1,4 @@
+import { testAccess } from "../lark-auth/workspace-fixtures.test-support.js";
 import { OdooDevopsBranchesClientError } from "../../adapters/odoo-devops/odoo-devops-branches-client.js";
 import { createWebOdooDevopsBranchesCacheResetController, createWebOdooDevopsBranchesController } from "./odoo-devops-branches.controller.js";
 
@@ -45,7 +46,7 @@ describe("web Odoo DevOps branches controller", () => {
         stale: true,
       }),
     };
-    const ensureSession = vi.fn().mockResolvedValue({ ok: true, user: {} });
+    const ensureSession = vi.fn().mockResolvedValue({ ok: true, workspaceAccess: testAccess({ github: 1, sync: 2 }), user: {} });
     const controller = createWebOdooDevopsBranchesController({ service, ensureSession });
 
     await expect(controller({
@@ -63,7 +64,7 @@ describe("web Odoo DevOps branches controller", () => {
     const service = { getOrStartRefresh: vi.fn().mockResolvedValue({ state: "refreshing" }) };
     const controller = createWebOdooDevopsBranchesController({
       service,
-      ensureSession: vi.fn().mockResolvedValue({ ok: true, user: {} }),
+      ensureSession: vi.fn().mockResolvedValue({ ok: true, workspaceAccess: testAccess({ github: 1, sync: 2 }), user: {} }),
     });
 
     await expect(controller({
@@ -82,7 +83,7 @@ describe("web Odoo DevOps branches controller", () => {
     const service = { getOrStartRefresh: vi.fn().mockResolvedValue({ state: "unavailable" }) };
     const controller = createWebOdooDevopsBranchesController({
       service,
-      ensureSession: vi.fn().mockResolvedValue({ ok: true, user: {} }),
+      ensureSession: vi.fn().mockResolvedValue({ ok: true, workspaceAccess: testAccess({ github: 1, sync: 2 }), user: {} }),
     });
 
     await expect(controller({
@@ -104,7 +105,7 @@ describe("web Odoo DevOps branches controller", () => {
     const service = { getOrStartRefresh: vi.fn() };
     const controller = createWebOdooDevopsBranchesController({
       service,
-      ensureSession: vi.fn().mockResolvedValue({ ok: true, user: {} }),
+      ensureSession: vi.fn().mockResolvedValue({ ok: true, workspaceAccess: testAccess({ github: 1, sync: 2 }), user: {} }),
     });
 
     await expect(controller({ cookieHeader: "octo_web_session=web-session", query: { environment: "cn" } }))
@@ -118,7 +119,7 @@ describe("web Odoo DevOps branches controller", () => {
     };
     const controller = createWebOdooDevopsBranchesController({
       service,
-      ensureSession: vi.fn().mockResolvedValue({ ok: true, user: {} }),
+      ensureSession: vi.fn().mockResolvedValue({ ok: true, workspaceAccess: testAccess({ github: 1, sync: 2 }), user: {} }),
     });
 
     await expect(controller({ cookieHeader: "octo_web_session=web-session", query: { environment: "eu" } }))
@@ -138,7 +139,7 @@ describe("web Odoo DevOps branches controller", () => {
     const service = { invalidateAll: vi.fn().mockResolvedValue(true) };
     const controller = createWebOdooDevopsBranchesCacheResetController({
       service,
-      ensureSession: vi.fn().mockResolvedValue({ ok: true, user: {} }),
+      ensureSession: vi.fn().mockResolvedValue({ ok: true, workspaceAccess: testAccess({ github: 1, sync: 2 }), user: {} }),
     });
 
     await expect(controller({
@@ -154,7 +155,7 @@ describe("web Odoo DevOps branches controller", () => {
   it("reports reset unavailability rather than claiming all caches were deleted", async () => {
     const controller = createWebOdooDevopsBranchesCacheResetController({
       service: { invalidateAll: vi.fn().mockResolvedValue(false) },
-      ensureSession: vi.fn().mockResolvedValue({ ok: true, user: {} }),
+      ensureSession: vi.fn().mockResolvedValue({ ok: true, workspaceAccess: testAccess({ github: 1, sync: 2 }), user: {} }),
     });
 
     await expect(controller({

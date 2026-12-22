@@ -127,7 +127,7 @@ export function LarkTicketDetailPage({ profile, ticketRecordId, apiBaseUrl, onLo
 
   const ticket = useMemo(() => fieldEdits.project(state.ticket), [fieldEdits, state.ticket, fieldEdits.getVersion()]);
   const fieldSaveStatus = ticket ? fieldEdits.status(ticket) : { pending: 0, notices: [] };
-  const saveField = (field, option) => profile.workspaceAccess?.platformSync
+  const saveField = (field, option) => profile.workspaceAccess?.modules?.ticket === 2
     ? fieldEdits.submit({ ticket, field, value: option.label, optionUserId: option.userId })
     : Promise.reject(new Error("没有修改 Ticket 的权限。"));
   const ticketNavigation = getLarkTicketDetailNavigation({
@@ -336,13 +336,13 @@ export function LarkTicketDetailPage({ profile, ticketRecordId, apiBaseUrl, onLo
           </section>
 
           <LarkTicketSolutionEditor ticket={ticket} apiBaseUrl={apiBaseUrl}
-            canEdit={Boolean(profile.workspaceAccess?.platformSync) && !fieldSaveStatus.blocked} onSave={saveField} />
+            canEdit={Boolean(profile.workspaceAccess?.modules?.ticket === 2) && !fieldSaveStatus.blocked} onSave={saveField} />
 
           <section className="ticket-detail-section">
             <h2>Resources</h2>
             {resources.length ? <div className="ticket-resource-list">{resources.map(([href, label]) => <ExternalResource href={href} key={label}>{label}</ExternalResource>)}</div> : sharedUrlStatus === "loading" ? <p className="ticket-section-empty">正在获取 Lark Ticket 链接…</p> : <p className="ticket-section-empty">暂无关联资源。</p>}
             {sharedUrlError ? <p role="alert" className="ticket-property__message ticket-property__message--error">{sharedUrlError}</p> : null}
-            <LarkTicketDeleteButton ticket={ticket} fieldEdits={fieldEdits} canEdit={Boolean(profile.workspaceAccess?.platformSync)} />
+            <LarkTicketDeleteButton ticket={ticket} fieldEdits={fieldEdits} canEdit={Boolean(profile.workspaceAccess?.modules?.ticket === 2)} />
           </section>
 
           <section className="ticket-detail-section ticket-ai-data">
@@ -430,7 +430,7 @@ export function LarkTicketDetailPage({ profile, ticketRecordId, apiBaseUrl, onLo
             key={JSON.stringify([apiBaseUrl, ticket.baseId, ticket.tableId, ticket.recordId])}
             ticket={ticket}
             apiBaseUrl={apiBaseUrl}
-            canEdit={Boolean(profile.workspaceAccess?.platformSync) && !fieldSaveStatus.blocked}
+            canEdit={Boolean(profile.workspaceAccess?.modules?.ticket === 2) && !fieldSaveStatus.blocked}
             onSave={saveField}
           >
             <TicketProperty label="创建时间">{ticket.createdAt ? formatDateTime(ticket.createdAt) : "未设置"}</TicketProperty>

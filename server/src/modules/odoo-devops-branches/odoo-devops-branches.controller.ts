@@ -2,7 +2,7 @@ import { ZodError } from "zod";
 
 import { OdooDevopsBranchesClientError } from "../../adapters/odoo-devops/odoo-devops-branches-client.js";
 import { OdooDevopsBranchesService } from "../../application/services/odoo-devops-branches.service.js";
-import { ensureLarkWebSession } from "../lark-auth/lark-auth.service.js";
+import { ensureLarkWebSession, resolveLarkWebSessionIdentity } from "../lark-auth/lark-auth.service.js";
 import { WEB_SESSION_COOKIE_NAME } from "../lark-auth/lark-auth.controller.js";
 import { logger } from "../../logger.js";
 import {
@@ -11,7 +11,7 @@ import {
   odooDevopsBranchesRefreshingSchema,
 } from "./odoo-devops-branches.dto.js";
 
-type WebSessionResult = Awaited<ReturnType<typeof ensureLarkWebSession>>;
+type WebSessionResult = Awaited<ReturnType<typeof ensureLarkWebSession>> & { workspaceAccess?: { modules: { github: number; sync: number } } };
 const controllerLogger = logger.child({ module: "odoo-devops-branches" });
 const REFRESH_RETRY_AFTER_MS = 1_000;
 
@@ -37,7 +37,7 @@ export function createWebOdooDevopsBranchesController(deps: {
   service: Pick<OdooDevopsBranchesService, "getOrStartRefresh">;
   ensureSession?: (sessionToken: string | undefined) => Promise<WebSessionResult>;
 }) {
-  const ensureSession = deps.ensureSession ?? ensureLarkWebSession;
+  const ensureSession = deps.ensureSession ?? resolveLarkWebSessionIdentity;
 
   return async function getWebOdooDevopsBranches(input: { cookieHeader: string | undefined; query: unknown }) {
     const session = await ensureSession(readCookie(input.cookieHeader, WEB_SESSION_COOKIE_NAME));
@@ -48,6 +48,9 @@ export function createWebOdooDevopsBranchesController(deps: {
       };
     }
 
+    if (!session.workspaceAccess?.modules.github) {
+      return { statusCode: 403, body: { ok: false as const, error: { errorCode: "ACCESS_DENIED", errorMessage: "无权访问构建信息或执行此操作。" } } };
+    }
     try {
       const query = odooDevopsBranchesQuerySchema.parse(input.query);
       const result = await deps.service.getOrStartRefresh(query.environment);
@@ -124,7 +127,7 @@ export function createWebOdooDevopsBranchesCacheResetController(deps: {
   service: Pick<OdooDevopsBranchesService, "invalidateAll">;
   ensureSession?: (sessionToken: string | undefined) => Promise<WebSessionResult>;
 }) {
-  const ensureSession = deps.ensureSession ?? ensureLarkWebSession;
+  const ensureSession = deps.ensureSession ?? resolveLarkWebSessionIdentity;
 
   return async function resetWebOdooDevopsBranchesCache(input: { cookieHeader: string | undefined; body: unknown }) {
     const session = await ensureSession(readCookie(input.cookieHeader, WEB_SESSION_COOKIE_NAME));
@@ -135,6 +138,9 @@ export function createWebOdooDevopsBranchesCacheResetController(deps: {
       };
     }
 
+    if (!session.workspaceAccess?.modules.github || session.workspaceAccess.modules.sync !== 2) {
+      return { statusCode: 403, body: { ok: false as const, error: { errorCode: "ACCESS_DENIED", errorMessage: "无权访问构建信息或执行此操作。" } } };
+    }
     try {
       const request = odooDevopsBranchesCacheResetBodySchema.parse(input.body);
       const invalidated = await deps.service.invalidateAll();

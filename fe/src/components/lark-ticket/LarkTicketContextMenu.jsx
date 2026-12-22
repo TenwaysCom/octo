@@ -51,10 +51,11 @@ export function LarkTicketContextMenu({
   );
   const sections = useMemo(
     () => {
-      const allSections = buildLarkTicketMenuSections({ ticket, fieldOptions, items });
+      const allSections = buildLarkTicketMenuSections({ ticket, fieldOptions, items })
+        .map(section => ({ ...section, items: section.items.filter(item => item.kind !== "create-meegle" || onCreateMeegle) }));
       return onlyField ? [{ items: allSections[0].items.filter((item) => item.field === onlyField) }] : allSections;
     },
-    [items, fieldOptions, ticket, onlyField],
+    [items, fieldOptions, ticket, onlyField, onCreateMeegle],
   );
   const flatEntries = useMemo(() => {
     const entries = [];

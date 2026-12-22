@@ -54,7 +54,7 @@ describe("approval worker with mock Lark and persisted checkpoints", () => {
   it("defaults to opt-in and accepts an app-only worker with no user-owned platform targets", () => {
     const config = parsePlatformSyncConfig({ scheduler: { enabled: true, tasks: { larkApprovals: { ...scope, startAt } } } });
     expect(config.scheduler.tasks.larkApprovals?.enabled).toBe(false);
-    expect(config.scheduler.tasks.larkApprovals?.readers).toEqual([]);
+    expect(config.scheduler.tasks.larkApprovals).not.toHaveProperty("readers");
   });
 
   it("scans half-open windows, paginates, deduplicates repeated instances and replays a full import", async () => {

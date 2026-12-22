@@ -9,7 +9,7 @@ import { createActionErrorEnvelopeFromError, getActionRunId } from "../../applic
 import { logger } from "../../logger.js";
 import { resolveLarkWebSessionIdentity } from "../lark-auth/lark-auth.service.js";
 import { WEB_SESSION_COOKIE_NAME } from "../lark-auth/lark-auth.controller.js";
-import { getWebWorkspaceAccess } from "../lark-auth/web-workspace-access.js";
+import { modulesFor, searchModules } from "../lark-auth/web-workspace-access.js";
 import {
   githubPullRequestPreviewQuerySchema,
   githubPullRequestPreviewResponseSchema,
@@ -64,7 +64,7 @@ export function createWebPlatformDataController(deps: {
         body: { ok: false as const, error: { errorCode: session.errorCode, errorMessage: session.errorMessage } },
       };
     }
-    if (!getWebWorkspaceAccess(session.role).platformLists) {
+    if (!modulesFor(session)[searchModules[input.kind]]) {
       return {
         statusCode: 403,
         body: { ok: false as const, error: { errorCode: "WORKSPACE_ACCESS_DENIED", errorMessage: "当前角色无权查看平台列表。" } },
@@ -170,6 +170,13 @@ export function createWebPlatformDataController(deps: {
           ...(hasMore ? { nextOffset: query.offset + result.items.length } : {}),
         },
       });
+      const modules = modulesFor(session);
+      for (const item of data.items) {
+        if (!item || typeof item !== "object") continue;
+        if (!modules.meegle && "meegleLink" in item) delete item.meegleLink;
+        if (!modules.meegle && "meegleIds" in item) item.meegleIds = [];
+        if (!modules.github && "githubPullRequests" in item) item.githubPullRequests = [];
+      }
       return { statusCode: 200, body: { ok: true as const, data } };
     } catch {
       return {
@@ -195,7 +202,7 @@ export function createWebMeegleSprintHistoryController(deps: {
         body: { ok: false as const, error: { errorCode: session.errorCode, errorMessage: session.errorMessage } },
       };
     }
-    if (!getWebWorkspaceAccess(session.role).platformLists) {
+    if (!modulesFor(session).meegle) {
       return {
         statusCode: 403,
         body: { ok: false as const, error: { errorCode: "WORKSPACE_ACCESS_DENIED", errorMessage: "当前角色无权查看平台列表。" } },
@@ -204,6 +211,7 @@ export function createWebMeegleSprintHistoryController(deps: {
 
     try {
       const data = meegleSprintHistoryResponseSchema.parse(await service.listMeegleSprintHistory());
+      if (!modulesFor(session).github) for (const item of data.sprintWorkitems) item.githubPullRequests = [];
       return { statusCode: 200, body: { ok: true as const, data } };
     } catch {
       return {
@@ -230,15 +238,18 @@ export function createWebMeegleWorkitemPreviewController(deps: {
     });
     const session = await ensureSession(readCookie(input.cookieHeader, WEB_SESSION_COOKIE_NAME));
     if (!session.ok) return failure(401, "server.auth", session.errorCode, session.errorMessage);
-    if (!getWebWorkspaceAccess(session.role).platformLists) {
+    if (!modulesFor(session).meegle) {
       return failure(403, "server.auth", "WORKSPACE_ACCESS_DENIED", "当前角色无权查看平台列表。");
     }
     const query = meegleWorkitemPreviewQuerySchema.safeParse(input.query);
     if (!query.success) return failure(400, "server.validation", "INVALID_REQUEST", "无效的 Meegle 工作项参数。");
     try {
+      if (query.data.tickets && !modulesFor(session).ticket) return failure(403, "server.auth", "WORKSPACE_ACCESS_DENIED", "无权引用工单。");
       const preview = await service.getMeegleWorkitemPreview(query.data, session.masterUserId, actionRunId);
       if (!preview) return failure(404, "server.lookup", "MEEGLE_WORKITEM_NOT_FOUND", "未找到 Meegle 工作项。");
       const data = meegleWorkitemPreviewResponseSchema.parse(preview);
+      if (!modulesFor(session).github) data.githubPullRequests = [];
+      if (!modulesFor(session).ticket) delete data.detail.tickets;
       return { statusCode: 200, body: { ok: true as const, actionRunId, data } };
     } catch {
       return failure(500, "server.workflow", "MEEGLE_WORKITEM_PREVIEW_FAILED", "无法读取 Meegle 工作项。");
@@ -264,7 +275,7 @@ export function createWebGitHubPullRequestPreviewController(deps: {
         body: { ok: false as const, error: { errorCode: session.errorCode, errorMessage: session.errorMessage } },
       };
     }
-    if (!getWebWorkspaceAccess(session.role).platformLists) {
+    if (!modulesFor(session).github) {
       return {
         statusCode: 403,
         body: { ok: false as const, error: { errorCode: "WORKSPACE_ACCESS_DENIED", errorMessage: "当前角色无权查看平台列表。" } },
@@ -289,7 +300,7 @@ export function createWebGitHubPullRequestPreviewController(deps: {
       }
       return {
         statusCode: 200,
-        body: { ok: true as const, data: githubPullRequestPreviewResponseSchema.parse(preview) },
+        body: { ok: true as const, data: githubPullRequestPreviewResponseSchema.parse(modulesFor(session).meegle ? preview : { ...preview, meegleIds: [], meegleWorkitems: [] }) },
       };
     } catch {
       return {
@@ -307,7 +318,7 @@ export function createWebMeeglePullRequestLinkController(deps: {
   const service = deps.service ?? new MeeglePullRequestLinkService();
   const ensureSession = deps.ensureSession ?? resolveLarkWebSessionIdentity;
 
-  async function authorize(cookieHeader: string | undefined) {
+  async function authorize(cookieHeader: string | undefined, write = false) {
     const session = await ensureSession(readCookie(cookieHeader, WEB_SESSION_COOKIE_NAME));
     if (!session.ok) {
       return {
@@ -315,7 +326,7 @@ export function createWebMeeglePullRequestLinkController(deps: {
         body: { ok: false as const, error: { errorCode: session.errorCode, errorMessage: session.errorMessage } },
       };
     }
-    if (!getWebWorkspaceAccess(session.role).platformLists) {
+    if (!modulesFor(session).github || !modulesFor(session).meegle || (write && modulesFor(session).github !== 2)) {
       return {
         statusCode: 403,
         body: { ok: false as const, error: { errorCode: "WORKSPACE_ACCESS_DENIED", errorMessage: "当前角色无权操作平台列表。" } },
@@ -353,7 +364,7 @@ export function createWebMeeglePullRequestLinkController(deps: {
     },
 
     async link(input: { cookieHeader: string | undefined; body: unknown }) {
-      const unauthorized = await authorize(input.cookieHeader);
+      const unauthorized = await authorize(input.cookieHeader, true);
       if (unauthorized) return unauthorized;
       const request = linkMeeglePullRequestBodySchema.safeParse(input.body);
       if (!request.success) {

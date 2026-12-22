@@ -8,7 +8,7 @@ import { DEFAULT_PLATFORM_SYNC_CONFIG_PATH, readPlatformSyncConfig, resolveLarkA
 import { logger } from "../../logger.js";
 import { readCookie, WEB_SESSION_COOKIE_NAME } from "../lark-auth/lark-auth.controller.js";
 import { resolveLarkWebSessionIdentity } from "../lark-auth/lark-auth.service.js";
-import { getWebWorkspaceAccess } from "../lark-auth/web-workspace-access.js";
+import { modulesFor } from "../lark-auth/web-workspace-access.js";
 import { approvalListQuery, approvalQuery, fileParams, fileQuery, instanceParams, relatedObjectsBody } from "./approval.dto.js";
 
 type ServiceDeps = Parameters<typeof createApprovalQueryService>[0];
@@ -38,13 +38,20 @@ export function registerApprovalRoutes(app: Express, deps: RouteDeps = {}) {
     try {
       const identity = await (deps.session ?? resolveLarkWebSessionIdentity)(readCookie(req.headers.cookie, WEB_SESSION_COOKIE_NAME));
       if (!identity.ok) throw new ApprovalQueryError(401, "UNAUTHENTICATED", "请先登录。");
-      if (!getWebWorkspaceAccess(identity.role).platformLists) {
+      const modules = modulesFor(identity);
+      if (operation === "related" ? !(modules.ticket || modules.meegle || modules.approval) : !modules.approval) {
         throw new ApprovalQueryError(403, "WORKSPACE_ACCESS_DENIED", "无权读取平台数据。");
       }
       const task = await (deps.task ?? configuredTask)();
       if (!task) throw new ApprovalQueryError(503, "SOURCE_UNAVAILABLE", "审批来源尚未接入。");
-      const reader = task.readers.find(r => r.masterUserId === identity.masterUserId);
-      if (!reader || identity.tenantKey !== task.tenantKey) {
+      const reader: ServiceDeps["reader"] = {
+        sources: [],
+        ...(identity.approvalScope ?? { fields: [], attachments: [], aiAllowedFields: [] }),
+      };
+      if (modules.ticket) reader.sources.push("lark-ticket");
+      if (modules.meegle) reader.sources.push("meegle-workitem");
+      if (modules.approval) reader.sources.push("lark-approval");
+      if (identity.tenantKey !== task.tenantKey) {
         throw new ApprovalQueryError(403, "WORKSPACE_ACCESS_DENIED", "无权读取此来源。");
       }
       const service = createApprovalQueryService({

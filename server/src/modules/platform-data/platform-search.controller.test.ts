@@ -1,3 +1,4 @@
+import { testAccess } from "../lark-auth/workspace-fixtures.test-support.js";
 import type { Request, Response } from "express";
 import { createApiAuthMiddleware } from "../../http/api-auth.js";
 import { createWebPlatformSearchController } from "./platform-search.controller.js";
@@ -10,7 +11,7 @@ describe("web platform search", () => {
 
   it.each(["search", "ticket-filter-options"] as const)("requires a session and platformLists access for %s", async (operation) => {
     const api = service();
-    for (const session of [{ ok: false, errorCode: "UNAUTHENTICATED", errorMessage: "Sign in" }, { ok: true, role: "guest" }]) {
+    for (const session of [{ ok: false, errorCode: "UNAUTHENTICATED", errorMessage: "Sign in" }, { ok: true, workspaceAccess: testAccess({}) }]) {
       const controller = createWebPlatformSearchController({ service: api, ensureSession: vi.fn().mockResolvedValue(session) });
       expect((await controller({ ...input, operation })).statusCode).toBe(session.ok ? 403 : 401);
     }
@@ -25,7 +26,7 @@ describe("web platform search", () => {
     for (const role of ["dev", "guest", undefined]) {
       const api = service();
       const ensureSession = vi.fn().mockResolvedValue(role
-        ? { ok: true, role }
+        ? { ok: true, workspaceAccess: testAccess(role === "dev" ? { ticket: 1 } : {}) }
         : { ok: false, errorCode: "UNAUTHENTICATED", errorMessage: "Sign in" });
       const controller = createWebPlatformSearchController({ service: api, ensureSession });
       const req = {
@@ -61,11 +62,11 @@ describe("web platform search", () => {
 
   it("validates the query and passes trimmed text and pagination to the service", async () => {
     const api = service();
-    const ensureSession = vi.fn().mockResolvedValue({ ok: true, role: "dev" });
+    const ensureSession = vi.fn().mockResolvedValue({ ok: true, workspaceAccess: testAccess({ ticket: 1, github: 1, meegle: 1 }) });
     const controller = createWebPlatformSearchController({ service: api, ensureSession });
     expect((await controller(input)).statusCode).toBe(200);
     expect(ensureSession).toHaveBeenCalledWith("session-token");
-    expect(api.search).toHaveBeenCalledWith({ query: "订单 #42", limit: 20, offset: 0 });
+    expect(api.search).toHaveBeenCalledWith({ kinds: ["lark-tickets","github-pull-requests","meegle-workitems"], query: "订单 #42", limit: 20, offset: 0 });
     for (const query of [{}, { q: " " }, { q: "x".repeat(201) }, { q: ["one", "two"] }, { q: "x", offset: -1 }, { q: "x", limit: 51 }, { q: "x", extra: true }]) {
       expect((await controller({ ...input, query })).statusCode).toBe(400);
     }
@@ -76,7 +77,7 @@ describe("web platform search", () => {
   it("returns a safe correlated error instead of exposing database failures", async () => {
     const api = service();
     api.search.mockRejectedValue(new Error("private database details"));
-    const controller = createWebPlatformSearchController({ service: api, ensureSession: vi.fn().mockResolvedValue({ ok: true, role: "pm" }) });
+    const controller = createWebPlatformSearchController({ service: api, ensureSession: vi.fn().mockResolvedValue({ ok: true, workspaceAccess: testAccess({ ticket: 2, meegle: 1, github: 2, sync: 2 }) }) });
     const result = await controller(input);
     expect(result).toMatchObject({ statusCode: 500, body: { ok: false, error: { layer: "server", module: "platform-search", stage: "server.search.read", actionRunId: "search-1", errorCode: "PLATFORM_SEARCH_READ_FAILED" } } });
     expect(JSON.stringify(result)).not.toContain("private database");
@@ -84,9 +85,9 @@ describe("web platform search", () => {
 
   it("validates the selected result kind and passes it through with the requested page", async () => {
     const api = service();
-    const controller = createWebPlatformSearchController({ service: api, ensureSession: vi.fn().mockResolvedValue({ ok: true, role: "dev" }) });
+    const controller = createWebPlatformSearchController({ service: api, ensureSession: vi.fn().mockResolvedValue({ ok: true, workspaceAccess: testAccess({ ticket: 1, github: 1, meegle: 1 }) }) });
     expect((await controller({ ...input, query: { q: "checkout", kind: "github-pull-requests", offset: "20" } })).statusCode).toBe(200);
-    expect(api.search).toHaveBeenCalledWith({ query: "checkout", kind: "github-pull-requests", limit: 20, offset: 20 });
+    expect(api.search).toHaveBeenCalledWith({ kinds: ["lark-tickets","github-pull-requests","meegle-workitems"], query: "checkout", kind: "github-pull-requests", limit: 20, offset: 20 });
     expect((await controller({ ...input, query: { q: "checkout", kind: "documents" } })).statusCode).toBe(400);
     expect(api.search).toHaveBeenCalledTimes(1);
   });
@@ -101,7 +102,7 @@ describe("web platform search", () => {
 
   it("passes Ticket query and requester filters together and rejects them for other kinds", async () => {
     const api = { list: vi.fn().mockResolvedValue({ items: [], total: 0 }) };
-    const controller = createWebPlatformDataController({ service: api, ensureSession: vi.fn().mockResolvedValue({ ok: true, role: "dev" }) });
+    const controller = createWebPlatformDataController({ service: api, ensureSession: vi.fn().mockResolvedValue({ ok: true, workspaceAccess: testAccess({ ticket: 1, github: 1, meegle: 1 }) }) });
     const query = { q: " Checkout ", requester: ["Ada", "Bob"], responsible: "Ann", issueType: "Bug", offset: "1000" };
     expect((await controller({ ...input, kind: "lark-tickets", query })).statusCode).toBe(200);
     expect(api.list).toHaveBeenCalledWith("lark-tickets", 1000, { larkTickets: { query: "Checkout", requesters: ["Ada", "Bob"], responsibles: ["Ann"], issueTypes: ["Bug"], offset: 1000 } });

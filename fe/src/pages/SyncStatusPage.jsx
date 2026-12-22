@@ -34,9 +34,9 @@ function SyncSourceCard({ source, latest, running, error, onSync }) {
         : null}
     </dl>
     {error ? <p className="profile-card__error">{error}</p> : null}
-    <button className="secondary-button" type="button" disabled={!configured || isRunning} onClick={onSync}>
+    {onSync && <button className="secondary-button" type="button" disabled={!configured || isRunning} onClick={onSync}>
       {isRunning ? "同步中…" : "立即同步"}
-    </button>
+    </button>}
   </article>;
 }
 
@@ -157,7 +157,7 @@ export function SyncStatusPage({ profile, apiBaseUrl, onLogout, isBusy, breadcru
           latest={source.lastSyncedAt}
           running={runningId === source.id}
           error={errorBySource[source.id]}
-          onSync={() => void sync(source.id)}
+          onSync={profile.workspaceAccess?.modules?.sync === 2 ? () => void sync(source.id) : undefined}
         />)}
         {state.shadowSummary ? <ShadowSummaryCard summary={state.shadowSummary} /> : null}
         {state.backgroundTasks.map((task) => <TicketBackgroundTaskCard key={task.id} task={task} />)}

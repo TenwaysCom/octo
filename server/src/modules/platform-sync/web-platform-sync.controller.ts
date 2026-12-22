@@ -29,7 +29,7 @@ import {
 } from "../../adapters/postgres/platform-sync-store.js";
 import { resolveLarkWebSessionIdentity } from "../lark-auth/lark-auth.service.js";
 import { WEB_SESSION_COOKIE_NAME } from "../lark-auth/lark-auth.controller.js";
-import { getWebWorkspaceAccess } from "../lark-auth/web-workspace-access.js";
+import { modulesFor } from "../lark-auth/web-workspace-access.js";
 import { larkThreadTicketsTaskSchema, larkTicketDoneReactionTaskSchema } from "../../config/platform-sync-config.js";
 
 const DEFAULT_CONFIG_PATH = fileURLToPath(new URL("../../../config/platform-sync.local.json", import.meta.url));
@@ -237,7 +237,7 @@ export function createWebPlatformSyncController(deps: {
     async list(input: { cookieHeader: string | undefined }) {
       const session = await sessionFor(input.cookieHeader);
       if (!session) return unauthorized();
-      if (!getWebWorkspaceAccess(session.role).platformSync) return forbidden();
+      if (!modulesFor(session).sync) return forbidden();
       try {
         const config = await loadConfig();
         const definitions = sourceDefinitions(config);
@@ -264,7 +264,7 @@ export function createWebPlatformSyncController(deps: {
     async sync(input: { cookieHeader: string | undefined; sourceId: unknown; body: unknown }) {
       const session = await sessionFor(input.cookieHeader);
       if (!session) return unauthorized();
-      if (!getWebWorkspaceAccess(session.role).platformSync) return forbidden();
+      if (modulesFor(session).sync !== 2) return forbidden();
       try {
         const sourceId = sourceIdSchema.parse(input.sourceId);
         const request = requestSchema.parse(input.body);

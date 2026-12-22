@@ -764,17 +764,21 @@ flowchart TD
 在当前“一张大表、1 对 1 绑定”的约束下，这已经是足够清晰且可演进的最小方案。
 
 
-## 19. 数据查询权限
+## 19. 工作台角色与数据查询授权
 
-`GET /api/web/profile` 继续通过 opaque HttpOnly Web session 解析当前 active 用户，从服务端 `users.role` 派生 `workspaceAccess.dataQuery` 布尔值，不接收调用方指定的用户 ID 或角色。
+Octo 服务端通过 `OCTO_WORKSPACE_TEAM_ID` 绑定一个 DSH 团队。数据库按团队、租户和版本保存 `workspace_role_revisions`，同一团队只对应一个租户。新部署需明确初始化，缺少配置或有效角色时不授予工作台权限。旧 `users.role` 文本、DSH 名单和审批 `readers` 不参与计算。
 
-当前角色字段为自由文本；数据查询仅认可按逗号或空白分隔、忽略大小写后的完整 `it` token。例如 `IT`、`dev, IT` 可以查询，`audit`、`non-it`、`it-support`、`devops` 和 `admin` 本身不授予查询权限。该规则不改动现有 `platformLists`、`platformSync` 的判断。
+1. 在 server 目录配置目标数据库与团队 ID，确认一个本租户且状态为 active 的 Octo 用户。服务端构建后仅首次运行 `node dist/scripts/bootstrap-workspace-admin.js <tenantKey> <userId>`。脚本使用相同的 schema 初始化与版本检查，已有配置时不能覆盖。首个管理员可访问全部模块，请先确认授权。
+2. 在设置的工作台角色页创建并分配角色，配置普通用户共用的审批内容范围及所有人的 AI 字段清单。管理员可通过 `GET /api/web/workspace-roles` 查看本租户用户、角色及有效权限。保存时 `PUT` 提交 `revision` 和 `policy`。仅此更新请求的 JSON 上限为 1 MiB，超限返回 413 和 `ROLE_POLICY_TOO_LARGE`，不写入版本。过期版本或失去最后一名有效管理员均返回 409。按版本保存变更人、时间和完整策略。恢复时核对旧快照后按当前版本另存，禁止删除审计历史。
+3. 切换前对照旧平台、DSH、审批读者和查询授权，逐人确认新增或丢失的能力，特别注意写入、导出及 Admin。两端需配套切换。若回退到旧程序，先同步期间的撤权到旧配置，在维护窗口恢复两端和对应授权并检查拒绝场景。
 
-`dataQuery` 是独立能力：单独 `IT` 角色的 `platformLists` 和 `platformSync` 仍为 false。DSH 查询入口必须明确使用 `dataQuery` 验证当前用户，不能把平台列表权限、工作台成员或管理员角色当作 IT 身份，也不能为了进入查询平台而自动授予工单访问。缺少此字段时查询应拒绝。撤销 IT 角色后，下一次认证读取返回 false；执行端仍需在每次查询前重新授权。
+`GET /api/web/profile` 使用当前登录用户的 ID 及租户，在 `workspaceAccess` 返回团队、版本、有效角色名称和 `modules`。角色名无授权含义，按启用角色逐模块取最大值。0 表示关闭，1 表示基础，2 表示基础及该模块的额外操作。Ticket、GitHub、Data、KCS 和同步支持额外操作。Admin 自动包含全部模块和额外操作。业务接口独立核验，不使用请求方自报的角色。无角色不能进入 DSH，空角色仅可进入空工作台。
+
+Data 单独授权。只有 Data 基础权限的用户可在核验后查询，CSV 和后台导出要求额外操作。每次执行都须复核授权。查询资格以 profile 的 `workspaceAccess.dataQuery` 及 Data 模块为准。
 
 此能力统一授权 EU、UK、US，凭证和数据库范围由 DSH 部署配置维护。角色数据是否已按该规则分配，以及配置是否已部署，需单独验收，源码规则不证明线上角色或数据库可用。
 
 
-敏感数据查询还要求会话身份已通过服务端 OAuth 或 H5 授权码交换核验。新核验会话使用服务端生成的 `verified-v1.` token 格式，完整 token 的摘要保存在原有 session store；客户端增删标记不会匹配已保存的会话。插件审批及旧格式会话继续保留原有普通平台权限，但不因此取得新数据查询权限；IT 用户需重新通过 OAuth/H5 登录。此条件不增加数据库迁移，也不改变原插件登录本身。
+敏感数据查询还要求会话身份已通过服务端 OAuth 或 H5 授权码交换核验。新核验会话使用服务端生成的 `verified-v1.` token 格式，完整 token 的摘要保存在原有 session store；客户端增删标记不会匹配已保存的会话。插件审批及旧格式会话继续保留原有普通平台权限，但不因此取得新数据查询权限；有 Data 权限的用户需重新通过 OAuth/H5 登录。此条件不增加数据库迁移，也不改变原插件登录本身。
 
-角色符合但会话未核验时，profile 返回 `dataQuery=false`、`dataQueryRequiresVerification=true`。DSH 提供同源 `/api/lark/auth/web/start` 入口及明确提示，用户核验后返回原查询页面重新检查。没有完整 IT 角色时，不会因会话已核验而授权查询。
+角色符合但会话未核验时，profile 返回 `dataQuery=false`、`dataQueryRequiresVerification=true`。DSH 提供同源 `/api/lark/auth/web/start` 入口及明确提示，用户核验后返回原查询页面重新检查。没有 Data 权限时，不会因会话已核验而授权查询。

@@ -4,7 +4,7 @@ import type { GitHubClient } from "../../adapters/github/github-client.js";
 import { OdooDevopsBranchesClientError } from "../../adapters/odoo-devops/odoo-devops-branches-client.js";
 import type { OdooDevopsBranchesService } from "../../application/services/odoo-devops-branches.service.js";
 import { resolveGitHubRepoEnvironment } from "../../application/services/odoo-devops-environment-mapping.js";
-import { ensureLarkWebSession } from "../lark-auth/lark-auth.service.js";
+import { ensureLarkWebSession, resolveLarkWebSessionIdentity } from "../lark-auth/lark-auth.service.js";
 import { WEB_SESSION_COOKIE_NAME } from "../lark-auth/lark-auth.controller.js";
 import {
   allGitHubPrOdooDevopsBuildQuerySchema,
@@ -13,7 +13,7 @@ import {
   githubPrOdooDevopsBuildResponseSchema,
 } from "./github-pr-odoo-devops-build.dto.js";
 
-type WebSessionResult = Awaited<ReturnType<typeof ensureLarkWebSession>>;
+type WebSessionResult = Awaited<ReturnType<typeof ensureLarkWebSession>> & { workspaceAccess?: { modules: { github: number; sync: number } } };
 
 function readCookie(cookieHeader: string | undefined, name: string): string | undefined {
   const prefix = `${name}=`;
@@ -34,7 +34,7 @@ export function createWebGitHubPrOdooDevopsBuildController(deps: {
   odooDevopsBranchesService: Pick<OdooDevopsBranchesService, "getOrStartRefresh" | "listBuildStatuses">;
   ensureSession?: (sessionToken: string | undefined) => Promise<WebSessionResult>;
 }) {
-  const ensureSession = deps.ensureSession ?? ensureLarkWebSession;
+  const ensureSession = deps.ensureSession ?? resolveLarkWebSessionIdentity;
 
   return async function getWebGitHubPrOdooDevopsBuild(input: { cookieHeader: string | undefined; query: unknown }) {
     const session = await ensureSession(readCookie(input.cookieHeader, WEB_SESSION_COOKIE_NAME));
@@ -45,6 +45,9 @@ export function createWebGitHubPrOdooDevopsBuildController(deps: {
       };
     }
 
+    if (!session.workspaceAccess?.modules.github) {
+      return { statusCode: 403, body: { ok: false as const, error: { errorCode: "ACCESS_DENIED", errorMessage: "无权访问构建信息或执行此操作。" } } };
+    }
     try {
       const query = allGitHubPrOdooDevopsBuildQuerySchema.or(githubPrOdooDevopsBuildQuerySchema).parse(input.query);
       if (query.all === "true") {

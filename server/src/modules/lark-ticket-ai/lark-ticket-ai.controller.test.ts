@@ -1,3 +1,4 @@
+import { testAccess } from "../lark-auth/workspace-fixtures.test-support.js";
 import { vi } from "vitest";
 import { createWebLarkTicketAiController } from "./lark-ticket-ai.controller.js";
 import type { Request, Response } from "express";
@@ -15,7 +16,7 @@ describe("web Lark Ticket AI controller", () => {
         emit(source); emit({ event: "done", data: { sessionId: "source-session", stopReason: "end_turn" } });
       }) };
     const controller = createWebLarkTicketAiController({ service: service as never,
-      resolveSession: vi.fn().mockResolvedValue({ ok: true, masterUserId: "qa", role: "dev", baseUrl: "https://open.larksuite.com" }),
+      resolveSession: vi.fn().mockResolvedValue({ ok: true, masterUserId: "qa", workspaceAccess: testAccess({ ticket: 1 }), baseUrl: "https://open.larksuite.com" }),
       resolveOperatorLarkId: vi.fn().mockResolvedValue("qa-lark") });
     const writes: string[] = []; let ended = false;
     const req = { headers: { cookie: "octo_web_session=qa" }, params: { recordId: "r" },
@@ -35,7 +36,7 @@ describe("web Lark Ticket AI controller", () => {
       chat: vi.fn(async (_input, emit) => { emit({ event: "done", data: { sessionId: "legacy", stopReason: "end_turn" } }); }),
     };
     const controller = createWebLarkTicketAiController({ service: service as never,
-      resolveSession: vi.fn().mockResolvedValue({ ok: true, masterUserId: "u", role: "dev", baseUrl: "https://open.larksuite.com" }),
+      resolveSession: vi.fn().mockResolvedValue({ ok: true, masterUserId: "u", workspaceAccess: testAccess({ ticket: 1 }), baseUrl: "https://open.larksuite.com" }),
       resolveOperatorLarkId: vi.fn().mockResolvedValue("ou") });
     const req = { headers: { cookie: "octo_web_session=qa" }, body: { baseId: "b", tableId: "t", sessionId: "legacy", message: "追问", actionRunId: "test_followup" }, params: { recordId: "r" }, once: vi.fn(), off: vi.fn() } as unknown as Request;
     const res = { status: vi.fn().mockReturnThis(), setHeader: vi.fn(), flushHeaders: vi.fn(), once: vi.fn(), off: vi.fn(), write: vi.fn(), end: vi.fn() } as unknown as Response;
@@ -47,7 +48,7 @@ describe("web Lark Ticket AI controller", () => {
   it("rejects active users without platformLists before reading or creating sessions", async () => {
     const service = { listSessions: vi.fn(), chat: vi.fn() };
     const controller = createWebLarkTicketAiController({ service: service as never,
-      resolveSession: vi.fn().mockResolvedValue({ ok: true, masterUserId: "viewer", role: "viewer", baseUrl: "https://open.larksuite.com" }),
+      resolveSession: vi.fn().mockResolvedValue({ ok: true, masterUserId: "viewer", workspaceAccess: testAccess({}), baseUrl: "https://open.larksuite.com" }),
       resolveOperatorLarkId: vi.fn().mockResolvedValue("ou_viewer") });
     await expect(controller.list({ cookieHeader: "octo_web_session=viewer", recordId: "r", query: { baseId: "b", tableId: "t" } })).resolves.toMatchObject({ statusCode: 403, body: { error: { errorCode: "WORKSPACE_ACCESS_DENIED" } } });
     const res = { status: vi.fn().mockReturnThis(), json: vi.fn() };
@@ -61,7 +62,7 @@ describe("web Lark Ticket AI controller", () => {
     };
     const controller = createWebLarkTicketAiController({
       service: service as never,
-      resolveSession: vi.fn().mockResolvedValue({ ok: true, masterUserId: "usr_1", baseUrl: "https://open.larksuite.com", role: "dev", user: {} }),
+      resolveSession: vi.fn().mockResolvedValue({ ok: true, masterUserId: "usr_1", baseUrl: "https://open.larksuite.com", workspaceAccess: testAccess({ ticket: 1 }), user: {} }),
       resolveOperatorLarkId: vi.fn().mockResolvedValue("ou_1"),
     });
 
@@ -99,7 +100,7 @@ describe("web Lark Ticket AI controller", () => {
     };
     const controller = createWebLarkTicketAiController({
       service: service as never,
-      resolveSession: vi.fn().mockResolvedValue({ ok: true, masterUserId: "usr_1", baseUrl: "https://open.larksuite.com", role: "dev", user: {} }),
+      resolveSession: vi.fn().mockResolvedValue({ ok: true, masterUserId: "usr_1", baseUrl: "https://open.larksuite.com", workspaceAccess: testAccess({ ticket: 1 }), user: {} }),
       resolveOperatorLarkId: vi.fn().mockResolvedValue("ou_1"),
     });
     const writes: string[] = [];
@@ -137,7 +138,7 @@ describe("web Lark Ticket AI controller", () => {
     const controller = createWebLarkTicketAiController({
       service: {} as never,
       effectDraftService,
-      resolveSession: vi.fn().mockResolvedValue({ ok: true, masterUserId: "usr_1", baseUrl: "https://open.larksuite.com", role: "dev", user: {} }),
+      resolveSession: vi.fn().mockResolvedValue({ ok: true, masterUserId: "usr_1", baseUrl: "https://open.larksuite.com", workspaceAccess: testAccess({ ticket: 1 }), user: {} }),
       resolveOperatorLarkId: vi.fn().mockResolvedValue("ou_1"),
     });
     await expect(controller.confirmEffectDraft({
@@ -162,7 +163,7 @@ describe("web Lark Ticket AI controller", () => {
     const controller = createWebLarkTicketAiController({
       service: {} as never,
       effectDraftService,
-      resolveSession: vi.fn().mockResolvedValue({ ok: true, masterUserId: "usr_1", baseUrl: "https://open.larksuite.com", role: "dev", user: {} }),
+      resolveSession: vi.fn().mockResolvedValue({ ok: true, masterUserId: "usr_1", baseUrl: "https://open.larksuite.com", workspaceAccess: testAccess({ ticket: 1 }), user: {} }),
       resolveOperatorLarkId: vi.fn().mockResolvedValue("ou_1"),
     });
     await expect(controller.confirmEffectDraft({

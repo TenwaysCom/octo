@@ -1,10 +1,11 @@
+import { testAccess } from "../lark-auth/workspace-fixtures.test-support.js";
 import { createAcpPermissionController } from "./acp-permission.controller.js";
 
 const body = { sessionId: "public", actionRunId: "run", requestId: "11111111-1111-4111-8111-111111111111", optionId: "once" };
 function fixture() {
   const service = { reply: vi.fn().mockReturnValue({ requestId: body.requestId, optionId: "once" }) };
-  const resolveSession = vi.fn().mockResolvedValue({ ok: true, masterUserId: "user_1" });
-  const ownershipStore = { getBySessionId: vi.fn().mockResolvedValue({ operatorLarkId: "ou_1", deletedAt: null }) };
+  const resolveSession = vi.fn().mockResolvedValue({ ok: true, workspaceAccess: testAccess({ ticket: 1 }), masterUserId: "user_1" });
+  const ownershipStore = { getBySessionId: vi.fn().mockResolvedValue({ operatorLarkId: "ou_1", ticketRecordId: "record", deletedAt: null }) };
   const controller = createAcpPermissionController({ service, resolveSession, resolveOperatorLarkId: vi.fn().mockResolvedValue("ou_1"), ownershipStore: ownershipStore as never });
   return { service, resolveSession, ownershipStore, controller };
 }

@@ -1,3 +1,4 @@
+import { testAccess } from "../lark-auth/workspace-fixtures.test-support.js";
 import { vi } from "vitest";
 import express from "express";
 import { WeKnoraExchangeError } from "../../adapters/weknora/embed-token.js";
@@ -5,7 +6,7 @@ import { createServer } from "node:http";
 import { createWeKnoraController, registerWeKnoraRoutes } from "./weknora.controller.js";
 import { createApiAuthMiddleware } from "../../http/api-auth.js";
 
-const identity = { ok: true as const, masterUserId: "user", baseUrl: "https://lark.example", user: {} };
+const identity = { ok: true as const, workspaceAccess: testAccess({ ticket: 1 }), masterUserId: "user", baseUrl: "https://lark.example", user: {} };
 const env = { WEKNORA_PUBLISH_TOKEN: "private-test-token", LARK_OAUTH_CALLBACK_URL: "https://octo.example/api/lark/auth/callback" };
 function setup() {
   const resolveSession = vi.fn().mockResolvedValue(identity);

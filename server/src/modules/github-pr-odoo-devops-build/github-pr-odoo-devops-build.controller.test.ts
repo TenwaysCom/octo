@@ -1,3 +1,4 @@
+import { testAccess } from "../lark-auth/workspace-fixtures.test-support.js";
 import { createWebGitHubPrOdooDevopsBuildController } from "./github-pr-odoo-devops-build.controller.js";
 
 describe("web GitHub PR Odoo DevOps build controller", () => {
@@ -14,7 +15,7 @@ describe("web GitHub PR Odoo DevOps build controller", () => {
     const odooDevopsBranchesService = { getOrStartRefresh: vi.fn(), listBuildStatuses: vi.fn().mockResolvedValue(allBuilds) };
     const controller = createWebGitHubPrOdooDevopsBuildController({
       githubClient, odooDevopsBranchesService,
-      ensureSession: vi.fn().mockResolvedValue({ ok: true, user: {} }),
+      ensureSession: vi.fn().mockResolvedValue({ ok: true, workspaceAccess: testAccess({ github: 1, sync: 2 }), user: {} }),
     });
     const result = await controller({ cookieHeader: "octo_web_session=session", query: { all: "true", actionRunId: "batch-test" } });
     expect(result).toMatchObject({ statusCode: 200, body: { ok: true, data: { actionRunId: "batch-test", environments: expect.any(Array) } } });
@@ -42,7 +43,7 @@ describe("web GitHub PR Odoo DevOps build controller", () => {
     { all: "true", actionRunId: "batch-test", owner: "owner", repo: "Tenways", pullNumber: 1 },
   ])("rejects malformed or ambiguous all-build query %j", async (query) => {
     const odooDevopsBranchesService = { getOrStartRefresh: vi.fn(), listBuildStatuses: vi.fn() };
-    const controller = createWebGitHubPrOdooDevopsBuildController({ odooDevopsBranchesService, ensureSession: vi.fn().mockResolvedValue({ ok: true }) });
+    const controller = createWebGitHubPrOdooDevopsBuildController({ odooDevopsBranchesService, ensureSession: vi.fn().mockResolvedValue({ ok: true, workspaceAccess: testAccess({ github: 1 }) }) });
     expect(await controller({ cookieHeader: undefined, query })).toMatchObject({ statusCode: 400 });
     expect(odooDevopsBranchesService.listBuildStatuses).not.toHaveBeenCalled();
     expect(odooDevopsBranchesService.getOrStartRefresh).not.toHaveBeenCalled();
@@ -87,7 +88,7 @@ describe("web GitHub PR Odoo DevOps build controller", () => {
     const controller = createWebGitHubPrOdooDevopsBuildController({
       githubClient,
       odooDevopsBranchesService,
-      ensureSession: vi.fn().mockResolvedValue({ ok: true, user: {} }),
+      ensureSession: vi.fn().mockResolvedValue({ ok: true, workspaceAccess: testAccess({ github: 1, sync: 2 }), user: {} }),
     });
 
     await expect(controller({
@@ -116,7 +117,7 @@ describe("web GitHub PR Odoo DevOps build controller", () => {
     const controller = createWebGitHubPrOdooDevopsBuildController({
       githubClient,
       odooDevopsBranchesService,
-      ensureSession: vi.fn().mockResolvedValue({ ok: true, user: {} }),
+      ensureSession: vi.fn().mockResolvedValue({ ok: true, workspaceAccess: testAccess({ github: 1, sync: 2 }), user: {} }),
     });
 
     await expect(controller({
@@ -138,7 +139,7 @@ describe("web GitHub PR Odoo DevOps build controller", () => {
     const controller = createWebGitHubPrOdooDevopsBuildController({
       githubClient,
       odooDevopsBranchesService,
-      ensureSession: vi.fn().mockResolvedValue({ ok: true, user: {} }),
+      ensureSession: vi.fn().mockResolvedValue({ ok: true, workspaceAccess: testAccess({ github: 1, sync: 2 }), user: {} }),
     });
 
     await expect(controller({

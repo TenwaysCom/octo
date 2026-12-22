@@ -1,3 +1,4 @@
+import { testPolicy } from "../lark-auth/workspace-fixtures.test-support.js";
 import { createHash } from "node:crypto";
 import { createTestPostgresDatabase } from "../../adapters/postgres/test-db.js";
 import { PostgresOauthSessionStore } from "../../adapters/postgres/lark-oauth-session-store.js";
@@ -24,15 +25,16 @@ describe("H5 login identity and session", () => {
     const deps: LarkAuthServiceDeps = { appId: "cli_test", appSecret: "secret", fetchImpl, resolvedUserStore, oauthSessionStore, tokenStore, webSessionStore: new PostgresWebSessionStore(db) };
     return { db, deps, fetchImpl, resolvedUserStore, tokenStore, oauthSessionStore };
   }
-  it("allows IT queries after provider-verified H5 identity and removes them when the role changes", async () => {
+  it("allows Data queries after provider-verified H5 identity and removes them when the role changes", async () => {
     const { db, deps, resolvedUserStore } = await setup();
     try {
       const user = await resolvedUserStore.create({ status: "active", larkTenantKey: "tenant_a", larkId: "ou_current", role: "IT" });
+      resolvedUserStore.workspacePolicy = async () => testPolicy(user.id, { data: 1 });
       const challenge = await startLarkH5Login(baseUrl, deps);
       const result = await completeLarkH5Login({ ...challenge, code: "code", actionRunId }, deps);
       if (!result.ok) throw new Error("Expected H5 login");
       await expect(getLarkWebProfile(result.sessionToken, deps)).resolves.toMatchObject({ ok: true, profile: { workspaceAccess: { dataQuery: true, dataQueryRequiresVerification: false } } });
-      await resolvedUserStore.update({ ...user, role: "viewer" });
+      resolvedUserStore.workspacePolicy = async () => undefined;
       await expect(getLarkWebProfile(result.sessionToken, deps)).resolves.toMatchObject({ ok: true, profile: { workspaceAccess: { dataQuery: false } } });
     } finally { await db.destroy(); }
   });
@@ -41,13 +43,14 @@ describe("H5 login identity and session", () => {
     const { db, deps, resolvedUserStore, tokenStore } = await setup();
     try {
       const user = await resolvedUserStore.create({ status: "active", larkTenantKey: "tenant_a", larkId: "ou_current", role: "dev" });
+      resolvedUserStore.workspacePolicy = async () => testPolicy(user.id, { ticket: 1 });
       await tokenStore.save({ masterUserId: user.id, tenantKey: "tenant_a", larkUserId: "ou_current", baseUrl, userToken: "broad-token", userTokenExpiresAt: "2099-01-01T00:00:00.000Z", credentialStatus: "active" });
       const challenge = await startLarkH5Login(baseUrl, deps);
       const result = await completeLarkH5Login({ ...challenge, code: "code", actionRunId }, deps);
       expect(result.ok).toBe(true);
       if (!result.ok) throw new Error("Login failed");
       const profile = await getLarkWebProfile(result.sessionToken, deps);
-      expect(profile).toMatchObject({ ok: true, profile: { user: { id: user.id, larkOpenId: "ou_current", larkTenantKey: "tenant_a" }, workspaceAccess: { platformLists: true } } });
+      expect(profile).toMatchObject({ ok: true, profile: { user: { id: user.id, larkOpenId: "ou_current", larkTenantKey: "tenant_a" }, workspaceAccess: { modules: { ticket: 1 } } } });
       expect(JSON.stringify(profile)).not.toContain("token");
       expect((await tokenStore.get({ masterUserId: user.id, baseUrl }))?.userToken).toBe("broad-token");
       expect((await completeLarkH5Login({ ...challenge, code: "code", actionRunId }, deps)).ok).toBe(false);
@@ -77,7 +80,7 @@ describe("H5 login identity and session", () => {
       const result = await completeLarkH5Login({ ...await startLarkH5Login(baseUrl, deps), code: "code", actionRunId }, deps);
       if (!result.ok) throw new Error("Login failed");
       const profile = await getLarkWebProfile(result.sessionToken, deps);
-      expect(profile).toMatchObject({ ok: true, profile: { workspaceAccess: { platformLists: false } } });
+      expect(profile).toMatchObject({ ok: true, profile: { workspaceAccess: { roles: [], modules: { ticket: 0 } } } });
       if (profile.ok) expect(profile.profile.user.id).not.toBe(other.id);
     } finally { await db.destroy(); }
   });

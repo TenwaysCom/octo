@@ -1,3 +1,4 @@
+import { getAcpKimiSprintSessionStore } from "../../adapters/postgres/acp-kimi-sprint-session-store.js";
 import type { Express } from "express";
 import { ZodError } from "zod";
 import { acpPermissionReplySchema } from "./acp-kimi.dto.js";
@@ -40,6 +41,10 @@ export function createAcpPermissionController(deps: {
         if (!owner || owner.deletedAt || owner.operatorLarkId !== operatorLarkId) {
           throw new AcpPermissionError("ACP_PERMISSION_FORBIDDEN", "会话不属于当前用户或已删除。", 403);
         }
+        const modules = session.workspaceAccess?.modules;
+        const allowed = owner.ticketRecordId ? modules?.ticket
+          : await getAcpKimiSprintSessionStore().get(request.sessionId) ? modules?.meegle : modules?.general;
+        if (!allowed) throw new AcpPermissionError("ACP_PERMISSION_FORBIDDEN", "已无该会话的模块权限。", 403);
         const data = service.reply({ ...request, operatorLarkId });
         return { statusCode: 200, body: { ok: true as const, data } };
       } catch (error) {

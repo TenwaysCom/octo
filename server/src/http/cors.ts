@@ -39,7 +39,7 @@ export function createCorsMiddleware(options: { allowedCredentialOrigins?: reado
     } else {
       res.header("Access-Control-Allow-Origin", "*");
     }
-    res.header("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
+    res.header("Access-Control-Allow-Methods", "GET,POST,PUT,OPTIONS");
     res.header("Access-Control-Allow-Headers", "Content-Type, master-user-id");
 
     if (req.method === "OPTIONS") {

@@ -10,7 +10,7 @@ import { approvalScopeKey } from "./lark-approval-sync.service.js";
 import { approvalSourceHealth, createApprovalEventHealth } from "./approval-event-health.js";
 import { loadApprovalLinks } from "./approval-links.js";
 
-type Reader = LarkApprovalTask["readers"][number];
+type Reader = import("../../modules/lark-auth/web-workspace-access.js").ApprovalScope & { sources: ObjectRef["kind"][] };
 type Links = Awaited<ReturnType<typeof loadApprovalLinks>>;
 type Sync = { state: "ready" | "stale" | "partial" | "unavailable"; lastSuccessAt: string | null; reason: string | null };
 

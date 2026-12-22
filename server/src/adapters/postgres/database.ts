@@ -219,7 +219,16 @@ export async function ensureLarkApprovalSchema(db: Kysely<DatabaseSchema>): Prom
     .addPrimaryKeyConstraint("lark_approval_history_pk", ["tenant_key", "approval_code", "base_id", "table_id"]).execute();
 }
 
+export async function ensureWorkspaceRolesSchema(db: Kysely<DatabaseSchema>): Promise<void> {
+  await sql`CREATE TABLE IF NOT EXISTS workspace_role_revisions (
+    tenant_key text NOT NULL, team_id text NOT NULL, revision integer NOT NULL,
+    policy jsonb NOT NULL, changed_by text NOT NULL, changed_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (tenant_key, team_id, revision), UNIQUE (team_id, revision)
+  )`.execute(db);
+}
+
 export async function ensurePostgresSchema(db: Kysely<DatabaseSchema>): Promise<void> {
+  await ensureWorkspaceRolesSchema(db);
   await ensureLarkApprovalSchema(db);
   await ensureRequesterProfileSchema(db);
   await db.schema.createTable("lark_ticket_field_submissions").ifNotExists()
@@ -1321,6 +1330,7 @@ function isUndefinedColumn(error: unknown, column: string): boolean {
 }
 
 export async function resetPostgresDatabase(db: Kysely<DatabaseSchema>): Promise<void> {
+  await sql`DROP TABLE IF EXISTS workspace_role_revisions`.execute(db);
   await db.schema.dropTable("lark_approval_events").ifExists().execute();
   await db.schema.dropTable("lark_approval_history").ifExists().execute();
   await db.schema.dropTable("lark_approval_syncs").ifExists().execute();

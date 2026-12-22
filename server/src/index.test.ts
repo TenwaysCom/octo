@@ -1,3 +1,4 @@
+import { once } from "node:events";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -28,6 +29,25 @@ function collectRoutes(): string[] {
 }
 
 describe("index routes", () => {
+  it("allows larger role updates through to authentication only for the role PUT and still caps the body", async () => {
+    const server = app.listen(0, "127.0.0.1");
+    try {
+      await once(server, "listening");
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Missing test server");
+      const send = (method: string, size: number) => fetch(`http://127.0.0.1:${address.port}/api/web/workspace-roles`, {
+        method, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ payload: "x".repeat(size) }),
+      });
+      expect((await send("PUT", 108167)).status).toBe(401);
+      expect((await send("POST", 108167)).status).toBe(413);
+      const oversized = await send("PUT", 1024 * 1024);
+      expect(oversized.status).toBe(413);
+      expect(await oversized.json()).toMatchObject({ ok: false, error: { errorCode: "ROLE_POLICY_TOO_LARGE" } });
+    } finally {
+      server.close();
+    }
+  });
+
   it("registers health under the API prefix only", () => {
     expect(collectRoutes()).toContain("GET /api/health");
     expect(collectRoutes()).not.toContain("GET /health");

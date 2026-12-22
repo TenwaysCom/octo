@@ -2,17 +2,17 @@
 
 本地页面：`http://localhost:4173/#lark-app-thread-analysis`。部署后使用 FE 的同源地址。页面复用 Web Session 和平台列表权限，通过既有 GET 接口读取 Ticket；用户手动点击后，复用现有 AI Session 接口执行 Wiki 问答。保留 H5 SDK 免登；v13 已移除 openChatId 采集、签名请求和会话诊断展示，通过标题/编号搜索选择 Ticket。
 
-选中 Ticket 后，标题下属性栏支持编辑状态、紧急度、需求人、负责人、类型与 Business Line；仅 `workspaceAccess.platformSync` 为真时显示编辑按钮，其他用户只读。选项由既有 `GET /api/web/lark-tickets/field-options` 提供，写入使用 `POST /api/web/lark-tickets/:recordId/field-submissions`，服务端仍独立鉴权。
+选中 Ticket 后，标题下属性栏支持编辑状态、紧急度、需求人、负责人、类型与 Business Line；仅 `workspaceAccess.modules.ticket` 为 2时显示编辑按钮，其他用户只读。选项由既有 `GET /api/web/lark-tickets/field-options` 提供，写入使用 `POST /api/web/lark-tickets/:recordId/field-submissions`，服务端仍独立鉴权。
 
 选值后立即回显并关闭菜单；同 Ticket 停手 1 秒合并提交，最长等 3 秒，同字段只保留最后选择，改回基线不发送。保存中可继续整理下一批。与主站共用工作台队列及 sessionStorage 草稿，刷新后核对当前账号、提交编号与最新 Lark 数据再恢复，换账号不发送旧草稿。冲突展示双方值并等待选择，明确拒绝保留草稿；未知结果暂停发送并提供重新核对；已保存但本地同步失败仅重试同步。搜索切换 Ticket 不串记录，属性更新不重置回复草稿或 AI 页签。完整[接口契约](../../docs/tenways-octo/lark-ticket-batched-save.md)。
 
-标题信息区在“原始讨论”旁同行提供“创建 Meegle”（窄屏自然换行）：仅有 `platformSync` 权限且没有已有 Meegle 关联时可用，复用 `POST /api/web/lark-tickets/:recordId/create-meegle-workitem` 并提交 actionRunId。先等待属性保存完成，创建期间暂停同 Ticket 的属性修改并复用在途请求，搜索切换后仍保留创建状态。类型映射、平台创建和 Lark 链接回写均由既有 Server workflow 负责。
+标题信息区在“原始讨论”旁同行提供“创建 Meegle”（窄屏自然换行）：仅有 Ticket 额外操作和 Meegle 权限且没有已有 Meegle 关联时可用，复用 `POST /api/web/lark-tickets/:recordId/create-meegle-workitem` 并提交 actionRunId。先等待属性保存完成，创建期间暂停同 Ticket 的属性修改并复用在途请求，搜索切换后仍保留创建状态。类型映射、平台创建和 Lark 链接回写均由既有 Server workflow 负责。
 
 创建成功后显示“打开 Meegle”，多项结果分别展示链接，不重新创建已完成结果。`syncFailed` 时保留链接并提示 Octo 同步失败；失败不自动重试。已有链接直接显示打开入口；Server 返回 `MEEGLE_LINK_ALREADY_EXISTS` 时阻止再次创建，提供显式重新读取 Ticket 的入口。仅展示 HTTP(S) 链接，无写权限的用户仍可打开已有链接。创建状态仅在当前登录会话内有效，未增加服务端幂等能力或跨进程 exactly-once 保证。
 
 Meegle 操作后显示“打开 Lark Base”，在新标签页打开当前 Ticket 的 Base 记录；没有 Meegle 关联或写权限时同样可用。优先使用已有 `sharedUrl`，缺失时复用 `GET /api/web/lark-tickets/:recordId/shared-url`，加载期间禁用入口，失败显示重试。仅允许 HTTP(S) 链接，切换 Ticket 隔离加载结果，窄屏自然换行。
 
-读取失败显示对应的源记录不存在、权限不足或授权不可用提示。仅在明确确认源记录不存在时暂停当前 Ticket 属性修改；不会自动删除。有 `platformSync` 权限的用户可点击“标记删除 Octo Ticket”，确认后从 Octo 列表和搜索中隐藏，历史数据保留。先等待当前属性保存或 Meegle 创建完成；失败可手动重试。完整详情提供同一入口。契约和验证见[任务记录](../../docs/tasks/platform-data/2026-11-06-lark-ticket-source-errors-and-deletion.md)。
+读取失败显示对应的源记录不存在、权限不足或授权不可用提示。仅在明确确认源记录不存在时暂停当前 Ticket 属性修改；不会自动删除。有 Ticket 额外操作权限的用户可点击“标记删除 Octo Ticket”，确认后从 Octo 列表和搜索中隐藏，历史数据保留。先等待当前属性保存或 Meegle 创建完成；失败可手动重试。完整详情提供同一入口。契约和验证见[任务记录](../../docs/tasks/platform-data/2026-11-06-lark-ticket-source-errors-and-deletion.md)。
 
 ## 开发者后台配置
 
@@ -68,7 +68,7 @@ https://applink.larksuite.com/client/web_app/open?appId=<cli_app_id>&mode=sideba
 
 ### 登录要求
 
-Ticket AI 必须登录后使用。先检查 `/api/web/profile`；无会话且 UA 为 Lark/Feishu 客户端时加载 H5 SDK，通过 `requestAccess({ appID, scopeList: [] })` 获取授权码。SDK 不支持该 API（缺少方法或 errno=103）时回退 `requestAuthCode`，用户拒绝时不重复弹授权。SDK 加载、授权和请求均有超时，失败后显示手动登录入口。仅有 `workspaceAccess.platformLists` 权限才加载分析页；Ticket 接口独立校验服务端会话和角色，未登录返回 401，无权限返回 403。
+Ticket AI 必须登录后使用。先检查 `/api/web/profile`；无会话且 UA 为 Lark/Feishu 客户端时加载 H5 SDK，通过 `requestAccess({ appID, scopeList: [] })` 获取授权码。SDK 不支持该 API（缺少方法或 errno=103）时回退 `requestAuthCode`，用户拒绝时不重复弹授权。SDK 加载、授权和请求均有超时，失败后显示手动登录入口。仅有 Ticket 基础权限才加载分析页；Ticket 接口独立校验服务端会话和角色，未登录返回 401，无权限返回 403。
 
 免登接口：
 
@@ -95,7 +95,7 @@ Server 的 `/api/lark/auth/h5/signature` 接口保持现状，本页面已无调
 
 ### 创建 Meegle 工作项
 
-- 有 platformSync 权限且无链接：等待属性保存完成后点击创建，创建期间不能重复点击或修改该 Ticket 属性；请求携带 baseId/tableId/actionRunId。
+- 有 Ticket 额外操作和 Meegle 权限且无链接：等待属性保存完成后点击创建，创建期间不能重复点击或修改该 Ticket 属性；请求携带 baseId/tableId/actionRunId。
 - 搜索切到其他 Ticket 再返回：显示原记录的创建状态；成功时只更新原记录，不影响当前其他 Ticket，回复草稿不因同 Ticket 创建结果而重置。
 - 成功后显示所有返回链接；部分同步失败时仍保留结果与链接，不重新提供创建按钮。链接只接受 HTTP(S)。
 - 创建失败显示原因，明确点击才重试。Server 返回已有链接时显示重新读取入口，不重复创建；已有关联的只读用户仅显示打开链接。
@@ -103,7 +103,7 @@ Server 的 `/api/lark/auth/h5/signature` 接口保持现状，本页面已无调
 
 ### 属性编辑
 
-- 有 `platformLists` 和 `platformSync` 权限：选中 Ticket，六项属性均可点选、搜索选项并保存；连续修改时立即回显并合并保存，展示保存状态。无写权限不显示编辑按钮。
+- 有 Ticket 额外操作权限：选中 Ticket，六项属性均可点选、搜索选项并保存；连续修改时立即回显并合并保存，展示保存状态。无写权限不显示编辑按钮。
 - 连续修改三项只产生一次提交；保存中再修改进入下一批，旧响应只确认自己的字段。明确失败保留草稿，冲突展示双方值并等待选择。人员写入携带选项的 userId。
 - 保存中搜索切换到其他 Ticket，再返回：值和失败提示不串记录；Lark 已写但本地同步失败时保留新值并提示“已保存，待同步”，支持只重试同步。已输入的回复草稿不因同一 Ticket 属性更新而重置。
 - 390px 窄屏可打开浮层、搜索及选值，页面不产生横向溢出。模拟检查入口：`node fe/manual-tests/lark-ticket-batched-save.browser.mjs`；需要时用 `OCTO_FIELD_BROWSER_EXECUTABLE` 指定已安装 Chromium。
@@ -116,7 +116,7 @@ Shadow AI 区展示当前结果的“未标记 / Draft / Eval / Badcase”、最
 
 仅成功且带线程快照版本的 Shadow 结果可评价。每版输出独立冻结，Wiki 回答、人工回复草稿不属于该入口的评价对象。首次保存时结果或线程快照已改变会拒绝，保留输入，需重新核对；线程材料变化时需重新分析。历史样本可以从主站 Eval 的版本选择器打开，不自动套用最新 Shadow。
 
-Lark 和主站共享样本与编辑器，均要求 Web Session 和 platformLists 权限。已成功的同一次请求重试不重复写入；过期编辑返回冲突，必须显式重新读取。重读保留本地修改、合并未编辑的最新字段，并展示最新标注供核对。只记录最新原因与参与归属，不提供历次原因正文。
+Lark 和主站共享样本与编辑器，均要求 Web Session 和 Ticket 权限，写入还需 Ticket 额外操作权限。已成功的同一次请求重试不重复写入；过期编辑返回冲突，必须显式重新读取。重读保留本地修改、合并未编辑的最新字段，并展示最新标注供核对。只记录最新原因与参与归属，不提供历次原因正文。
 
 接入接口：`GET/POST /api/web/lark-tickets/:recordId/shadow-eval-sample`；编辑沿用 `PUT /api/web/lark-ticket-eval-samples/:sampleId` 并提交 `expectedUpdatedAt`。新读写携带 actionRunId；接口和发布兼容性见 [Eval 契约](../../docs/ai-dev/2026-09-01-lark-ticket-ai-output-and-eval-dataset-prd.md#shadow-eval-版本与保存契约)。
 

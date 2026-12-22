@@ -378,7 +378,7 @@ function WorkitemRowMeta({ meta, apiBaseUrl, onPickPullRequest, onTicketFieldCli
       {meta.canAddMore && onPickPullRequest ? <PullRequestPickerButton onClick={onPickPullRequest} /> : null}
     </>;
   } else if (meta.type === "pr-picker") {
-    content = <PullRequestPickerButton onClick={onPickPullRequest} />;
+    content = onPickPullRequest ? <PullRequestPickerButton onClick={onPickPullRequest} /> : null;
   } else if (meta.type === "github-labels") {
     content = <RowOverflowGroup ariaLabel="Label" items={meta.labels} renderItem={(label) => <span className="github-pr-label">{label}</span>} />;
   } else if (meta.type === "github-users") {
@@ -429,7 +429,7 @@ function WorkitemRow({ row, item, apiBaseUrl, onPreviewCandidateChange, onMeegle
     {row.leading.length ? <span className="workitem-row__leading">{row.leading.map((meta) => <WorkitemRowMeta apiBaseUrl={apiBaseUrl} key={meta.key} meta={meta} onTicketFieldClick={onTicketFieldClick ? (event, field) => onTicketFieldClick(event, item, field) : undefined} />)}</span> : null}
     {row.identifier ? <span className="workitem-row__id">{row.identifier}</span> : null}
     {title}
-    {row.trailing.length ? <span className="workitem-row__trailing">{row.trailing.map((meta) => <WorkitemRowMeta apiBaseUrl={apiBaseUrl} key={meta.key} meta={meta} onTicketFieldClick={onTicketFieldClick ? (event, field) => onTicketFieldClick(event, item, field) : undefined} onPickPullRequest={(anchor) => onOpenMeeglePullRequestPicker?.(item, anchor)} />)}</span> : null}
+    {row.trailing.length ? <span className="workitem-row__trailing">{row.trailing.map((meta) => <WorkitemRowMeta apiBaseUrl={apiBaseUrl} key={meta.key} meta={meta} onTicketFieldClick={onTicketFieldClick ? (event, field) => onTicketFieldClick(event, item, field) : undefined} onPickPullRequest={onOpenMeeglePullRequestPicker && ((anchor) => onOpenMeeglePullRequestPicker(item, anchor))} />)}</span> : null}
   </div>;
 }
 
@@ -788,8 +788,8 @@ function MeegleWorkitemCard({ item, visibleColumns, apiBaseUrl, nowTime, onMeegl
       <ExternalLink className="table-link kanban-card__title" href={getMeegleWorkitemDetailUrl(item)}>{item.workItemKey || item.workItemId || item.title}</ExternalLink>
       <KanbanCardPeople item={item} kind="meegle-workitems" />
     </div>
-    <KanbanCardSecondLine identifier={item.workItemKey || item.workItemId || item.title} statusColumn={columns.find(({ key }) => key === layout.statusKey)} time={layout.updatedAtKey ? getKanbanCardTime("meegle-workitems", item) : null} renderCell={(column) => <MeegleWorkitemCell apiBaseUrl={apiBaseUrl} columnKey={column.key} item={item} nowTime={nowTime} onPickPullRequest={(anchor) => onOpenMeeglePullRequestPicker?.(item, anchor)} />} />
-    <KanbanCardFloatingMeta columns={floatingColumns} detailsId={`kanban-card-details-meegle-${item.projectKey}-${item.workItemId}`} renderCell={(column) => <MeegleWorkitemCell apiBaseUrl={apiBaseUrl} columnKey={column.key} item={item} nowTime={nowTime} onPickPullRequest={(anchor) => onOpenMeeglePullRequestPicker?.(item, anchor)} />} />
+    <KanbanCardSecondLine identifier={item.workItemKey || item.workItemId || item.title} statusColumn={columns.find(({ key }) => key === layout.statusKey)} time={layout.updatedAtKey ? getKanbanCardTime("meegle-workitems", item) : null} renderCell={(column) => <MeegleWorkitemCell apiBaseUrl={apiBaseUrl} columnKey={column.key} item={item} nowTime={nowTime} onPickPullRequest={onOpenMeeglePullRequestPicker && ((anchor) => onOpenMeeglePullRequestPicker(item, anchor))} />} />
+    <KanbanCardFloatingMeta columns={floatingColumns} detailsId={`kanban-card-details-meegle-${item.projectKey}-${item.workItemId}`} renderCell={(column) => <MeegleWorkitemCell apiBaseUrl={apiBaseUrl} columnKey={column.key} item={item} nowTime={nowTime} onPickPullRequest={onOpenMeeglePullRequestPicker && ((anchor) => onOpenMeeglePullRequestPicker(item, anchor))} />} />
   </article>;
 }
 
@@ -1478,7 +1478,7 @@ export function PlatformListPage({ profile, page, apiBaseUrl, onLogout, isBusy, 
   }
 
   function openTicketContextMenu(event, item) {
-    if (page !== "lark-tickets" || !item?.recordId) return;
+    if (page !== "lark-tickets" || profile.workspaceAccess?.modules?.ticket !== 2 || !item?.recordId) return;
     event.preventDefault();
     setTicketContextMenu({ ticket: item, point: { x: event.clientX, y: event.clientY } });
     setTicketActionMessage(null);
@@ -1486,7 +1486,7 @@ export function PlatformListPage({ profile, page, apiBaseUrl, onLogout, isBusy, 
   }
 
   function openTicketFieldMenu(event, item, field) {
-    if (page !== "lark-tickets" || !profile.workspaceAccess?.platformSync || !item?.recordId) return;
+    if (page !== "lark-tickets" || profile.workspaceAccess?.modules?.ticket !== 2 || !item?.recordId) return;
     event.preventDefault();
     event.stopPropagation();
     const rect = event.currentTarget.getBoundingClientRect();
@@ -1508,7 +1508,7 @@ export function PlatformListPage({ profile, page, apiBaseUrl, onLogout, isBusy, 
 
   function runTicketFieldAction(field, option) {
     const context = ticketContextMenu;
-    if (!context || !profile.workspaceAccess?.platformSync) return;
+    if (!context || profile.workspaceAccess?.modules?.ticket !== 2) return;
     setTicketContextMenu(null);
     // The session queue owns completion and rollback even after this page unmounts.
     void fieldEdits.submit({ ticket: fieldEdits.project(context.ticket), field, value: option.label,
@@ -1631,6 +1631,7 @@ export function PlatformListPage({ profile, page, apiBaseUrl, onLogout, isBusy, 
   }
 
   async function openMeeglePullRequestPicker(workitem, anchor) {
+    if (profile.workspaceAccess?.modules?.github !== 2) return;
     const requestVersion = ++meeglePrPickerRequestVersionRef.current;
     setMeeglePrPicker({
       workitem,
@@ -2144,7 +2145,7 @@ export function PlatformListPage({ profile, page, apiBaseUrl, onLogout, isBusy, 
               onToggleSubgroup={(subgroupKey) => setCollapsedLarkSubgroups((current) => current.includes(subgroupKey)
                 ? current.filter((key) => key !== subgroupKey)
                 : [...current, subgroupKey])}
-              renderCard={(item, index) => <LarkTicketCard item={item} visibleColumns={larkVisibleColumns} onOpenLarkTicketDetail={rememberLarkTicketNavigation} onTicketContextMenu={openTicketContextMenu} onTicketFieldClick={profile.workspaceAccess?.platformSync ? openTicketFieldMenu : undefined} key={item.recordId || `${item.baseId || "base"}-${item.tableId || "table"}-${index}`} />}
+              renderCard={(item, index) => <LarkTicketCard item={item} visibleColumns={larkVisibleColumns} onOpenLarkTicketDetail={rememberLarkTicketNavigation} onTicketContextMenu={openTicketContextMenu} onTicketFieldClick={profile.workspaceAccess?.modules?.ticket === 2 ? openTicketFieldMenu : undefined} key={item.recordId || `${item.baseId || "base"}-${item.tableId || "table"}-${index}`} />}
             />
             <footer className="list-pagination">
               <p className="list-results">已加载 <strong>{sortedItems.length}</strong> / {totalItems} 条结果 · {larkGroups.length} 个分组</p>
@@ -2156,7 +2157,7 @@ export function PlatformListPage({ profile, page, apiBaseUrl, onLogout, isBusy, 
               onToggleSubgroup={(subgroupKey) => setCollapsedMeegleSubgroups((current) => current.includes(subgroupKey)
                 ? current.filter((key) => key !== subgroupKey)
                 : [...current, subgroupKey])}
-              renderCard={(item) => <MeegleWorkitemCard apiBaseUrl={apiBaseUrl} item={item} nowTime={workingTimeNow} visibleColumns={meegleVisibleColumns} key={`${item.projectKey}-${item.workItemTypeKey}-${item.workItemId}`} onMeegleCandidateChange={updateMeeglePrCandidate} onOpenMeeglePullRequestPicker={openMeeglePullRequestPicker} />}
+              renderCard={(item) => <MeegleWorkitemCard apiBaseUrl={apiBaseUrl} item={item} nowTime={workingTimeNow} visibleColumns={meegleVisibleColumns} key={`${item.projectKey}-${item.workItemTypeKey}-${item.workItemId}`} onMeegleCandidateChange={profile.workspaceAccess?.modules?.github === 2 ? updateMeeglePrCandidate : undefined} onOpenMeeglePullRequestPicker={profile.workspaceAccess?.modules?.github === 2 ? openMeeglePullRequestPicker : undefined} />}
             />
             <footer className="list-pagination">
               <p className="list-results">已加载 <strong>{sortedItems.length}</strong> / {totalItems} 条结果 · {meegleGroups.length} 个分组</p>
@@ -2184,7 +2185,7 @@ export function PlatformListPage({ profile, page, apiBaseUrl, onLogout, isBusy, 
               onToggleSubgroup={(subgroupKey) => setCollapsedLarkSubgroups((current) => current.includes(subgroupKey)
                 ? current.filter((key) => key !== subgroupKey)
                 : [...current, subgroupKey])}
-              renderRows={(items) => <SyncedRowList kind="lark-tickets" items={items} visibleColumns={larkVisibleColumns} onOpenLarkTicketDetail={rememberLarkTicketNavigation} onTicketContextMenu={openTicketContextMenu} onTicketFieldClick={profile.workspaceAccess?.platformSync ? openTicketFieldMenu : undefined} />}
+              renderRows={(items) => <SyncedRowList kind="lark-tickets" items={items} visibleColumns={larkVisibleColumns} onOpenLarkTicketDetail={rememberLarkTicketNavigation} onTicketContextMenu={openTicketContextMenu} onTicketFieldClick={profile.workspaceAccess?.modules?.ticket === 2 ? openTicketFieldMenu : undefined} />}
             />
             <footer className="list-pagination">
               <p className="list-results">已加载 <strong>{sortedItems.length}</strong> / {totalItems} 条结果 · {larkGroups.length} 个分组</p>
@@ -2200,7 +2201,7 @@ export function PlatformListPage({ profile, page, apiBaseUrl, onLogout, isBusy, 
               onToggleSubgroup={(subgroupKey) => setCollapsedMeegleSubgroups((current) => current.includes(subgroupKey)
                 ? current.filter((key) => key !== subgroupKey)
                 : [...current, subgroupKey])}
-              renderRows={(items) => <SyncedRowList apiBaseUrl={apiBaseUrl} kind="meegle-workitems" items={items} nowTime={workingTimeNow} visibleColumns={meegleVisibleColumns} onMeegleCandidateChange={updateMeeglePrCandidate} onOpenMeeglePullRequestPicker={openMeeglePullRequestPicker} />}
+              renderRows={(items) => <SyncedRowList apiBaseUrl={apiBaseUrl} kind="meegle-workitems" items={items} nowTime={workingTimeNow} visibleColumns={meegleVisibleColumns} onMeegleCandidateChange={profile.workspaceAccess?.modules?.github === 2 ? updateMeeglePrCandidate : undefined} onOpenMeeglePullRequestPicker={profile.workspaceAccess?.modules?.github === 2 ? openMeeglePullRequestPicker : undefined} />}
             />
             <footer className="list-pagination">
               <p className="list-results">已加载 <strong>{sortedItems.length}</strong> / {totalItems} 条结果 · {meegleGroups.length} 个分组</p>
@@ -2222,7 +2223,7 @@ export function PlatformListPage({ profile, page, apiBaseUrl, onLogout, isBusy, 
               <p className="list-results">已加载 <strong>{sortedItems.length}</strong> / {totalItems} 条结果 · {githubGroups.length} 个分组</p>
             </footer>
           </> : <>
-            <SyncedRowList apiBaseUrl={apiBaseUrl} kind={page} items={pageItems} nowTime={workingTimeNow} onGitHubPreviewCandidateChange={setGitHubPreviewCandidate} onLarkTicketDetail={rememberLarkTicketNavigation} onMeegleCandidateChange={updateMeeglePrCandidate} onOpenMeeglePullRequestPicker={openMeeglePullRequestPicker} onTicketContextMenu={openTicketContextMenu} onTicketFieldClick={profile.workspaceAccess?.platformSync ? openTicketFieldMenu : undefined} visibleColumns={page === "lark-tickets" ? larkVisibleColumns : page === "meegle-workitems" ? meegleVisibleColumns : githubVisibleColumns} />
+            <SyncedRowList apiBaseUrl={apiBaseUrl} kind={page} items={pageItems} nowTime={workingTimeNow} onGitHubPreviewCandidateChange={setGitHubPreviewCandidate} onLarkTicketDetail={rememberLarkTicketNavigation} onMeegleCandidateChange={profile.workspaceAccess?.modules?.github === 2 ? updateMeeglePrCandidate : undefined} onOpenMeeglePullRequestPicker={profile.workspaceAccess?.modules?.github === 2 ? openMeeglePullRequestPicker : undefined} onTicketContextMenu={openTicketContextMenu} onTicketFieldClick={profile.workspaceAccess?.modules?.ticket === 2 ? openTicketFieldMenu : undefined} visibleColumns={page === "lark-tickets" ? larkVisibleColumns : page === "meegle-workitems" ? meegleVisibleColumns : githubVisibleColumns} />
             <footer className="list-pagination">
               <p className="list-results">显示 <strong>{firstResult}–{lastResult}</strong> / 已加载 {sortedItems.length}（共 {totalItems}）条结果</p>
               <div className="list-pagination__controls">
@@ -2266,7 +2267,7 @@ export function PlatformListPage({ profile, page, apiBaseUrl, onLogout, isBusy, 
         items={state.items}
         fieldOptions={ticketFieldOptions.key === `${ticketContextMenu.ticket.baseId}:${ticketContextMenu.ticket.tableId}` ? ticketFieldOptions.fields : []}
         onClose={closeTicketContextMenu}
-        onCreateMeegle={() => { void runTicketCreateMeegle(); }}
+        onCreateMeegle={profile.workspaceAccess?.modules?.meegle && profile.workspaceAccess?.modules?.ticket === 2 ? () => { void runTicketCreateMeegle(); } : undefined}
         onOpenResource={(kind) => { void openTicketResource(kind); }}
         onAction={(field, option) => { void runTicketFieldAction(field, option); }}
         onReloadOptions={() => ensureTicketFieldOptions(ticketContextMenu.ticket.baseId, ticketContextMenu.ticket.tableId, { force: true })}

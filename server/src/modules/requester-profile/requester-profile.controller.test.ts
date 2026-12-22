@@ -1,3 +1,4 @@
+import { testAccess } from "../lark-auth/workspace-fixtures.test-support.js";
 import { createWebRequesterProfileController } from "./requester-profile.controller.js";
 import { requesterProfileCurrentSchema } from "../../domain/requester-profile.js";
 
@@ -7,7 +8,7 @@ function fixture() {
 }
 function setup() {
   const store = { getCurrent: vi.fn().mockResolvedValue(fixture()) };
-  const ensureSession = vi.fn().mockResolvedValue({ ok: true, role: "dev" });
+  const ensureSession = vi.fn().mockResolvedValue({ ok: true, workspaceAccess: testAccess({ ticket: 1 }) });
   const getScope = vi.fn().mockResolvedValue(scope);
   const controller = createWebRequesterProfileController({ store, ensureSession, getScope });
   const request = { cookieHeader: "octo_web_session=opaque-session", requesterId: "ou_person", query: {} };
@@ -26,7 +27,7 @@ it("rejects missing sessions and platform-list access before touching configurat
   const value = setup();
   value.ensureSession.mockResolvedValue({ ok: false, errorCode: "UNAUTHENTICATED", errorMessage: "Sign in required" });
   expect((await value.controller(value.request)).statusCode).toBe(401);
-  value.ensureSession.mockResolvedValue({ ok: true, role: "viewer" });
+  value.ensureSession.mockResolvedValue({ ok: true, workspaceAccess: testAccess({}) });
   expect((await value.controller(value.request)).statusCode).toBe(403);
   expect(value.getScope).not.toHaveBeenCalled();
   expect(value.store.getCurrent).not.toHaveBeenCalled();

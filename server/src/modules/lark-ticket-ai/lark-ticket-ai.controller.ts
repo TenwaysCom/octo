@@ -21,7 +21,7 @@ import { prepareAcpKimiEventStream, writeAcpKimiEvent } from "../acp-kimi/event-
 import { logger } from "../../logger.js";
 import { WikiQaError } from "../../domain/wiki-qa.js";
 import { getTicketAiAutomationAction, isOneShotTicketAiAction } from "../public-config/automation-actions.config.js";
-import { getWebWorkspaceAccess } from "../lark-auth/web-workspace-access.js";
+import { modulesFor } from "../lark-auth/web-workspace-access.js";
 import {
   createSupportTicketEffectDraftService,
   SupportTicketEffectDraftError,
@@ -127,7 +127,7 @@ export function createWebLarkTicketAiController(deps: {
     if (!session.ok) {
       return { ok: false as const, statusCode: 401, errorCode: session.errorCode, errorMessage: session.errorMessage };
     }
-    if (!getWebWorkspaceAccess(session.role).platformLists) {
+    if (!modulesFor(session).ticket) {
       return { ok: false as const, statusCode: 403, errorCode: "WORKSPACE_ACCESS_DENIED", errorMessage: "当前账号没有 Ticket AI 页面访问权限。" };
     }
     const operatorLarkId = await resolveOperatorLarkId(session.masterUserId);

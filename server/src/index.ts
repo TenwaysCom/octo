@@ -89,6 +89,7 @@ import { createWebPlatformSyncController } from "./modules/platform-sync/web-pla
 import { registerLarkThreadTicketIntakeRoutes } from "./modules/platform-sync/lark-thread-ticket-intake.controller.js";
 import { PlatformDataService } from "./application/services/platform-data.service.js";
 import { registerWebPlatformSearchRoutes } from "./modules/platform-data/platform-search.controller.js";
+import { registerWorkspaceRoleBody, registerWorkspaceRoles } from "./modules/lark-auth/workspace-roles.controller.js";
 import { registerApprovalRoutes } from "./modules/platform-data/approval.controller.js";
 import { createHttpOdooDevopsBranchesClient } from "./adapters/odoo-devops/odoo-devops-branches-client.js";
 import { OdooDevopsBranchesService } from "./application/services/odoo-devops-branches.service.js";
@@ -256,6 +257,7 @@ function readCacheTtlSeconds(value: string | undefined): number {
 }
 
 app.use(createCorsMiddleware({ allowedCredentialOrigins: WEB_ALLOWED_ORIGINS }));
+registerWorkspaceRoleBody(app);
 app.use(express.json({
   verify: (req, _res, buffer) => {
     (req as Request & { rawBody?: Buffer }).rawBody = Buffer.from(buffer);
@@ -426,6 +428,7 @@ app.get("/api/lark/auth/web/ensure", async (req, res) => {
   res.status(result.statusCode).json(result.body);
 });
 app.get("/api/web/profile", async (req, res) => {
+  res.set("Cache-Control", "private, no-store");
   const result = await getWebProfileController(req.headers.cookie);
   res.status(result.statusCode).json(result.body);
 });
@@ -438,6 +441,7 @@ app.post("/api/web/ssh-public-keys", async (req, res) => {
   res.status(result.statusCode).json(result.body);
 });
 registerWebPlatformSearchRoutes(app);
+registerWorkspaceRoles(app);
 registerApprovalRoutes(app);
 app.get("/api/web/requester-profiles/:requesterId", async (req, res) => {
   const result = await webRequesterProfileController({ cookieHeader: req.headers.cookie, requesterId: req.params.requesterId, query: req.query });
