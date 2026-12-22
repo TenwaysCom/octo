@@ -5,7 +5,7 @@ export function createPlatformSearchService(deps: {
 } = {}) {
   const store = deps.store ?? new PostgresPlatformSearchStore();
   return {
-    async search(input: { query: string; limit: number; offset: number; kind?: PlatformSearchRow["kind"] }) {
+    async search(input: { query: string; limit: number; offset: number; kinds?: PlatformSearchRow["kind"][]; kind?: PlatformSearchRow["kind"] }) {
       const rows = await store.search({ ...input, limit: input.limit + 1 });
       const hasMore = rows.length > input.limit;
       return {

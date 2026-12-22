@@ -87,7 +87,7 @@ function WorkspaceHeader({ user, workspaceAccess, onLogout, isBusy }) {
         <i className={menuOpen ? "workspace-header__chevron workspace-header__chevron--open" : "workspace-header__chevron"} aria-hidden="true">⌄</i>
       </button>
       {menuOpen ? <div className="workspace-header__account-menu-items" role="menu">
-        {workspaceAccess?.platformSync ? <a href="#sync" role="menuitem" onClick={() => setMenuOpen(false)}>数据同步</a> : null}
+        {workspaceAccess?.modules?.sync ? <a href="#sync" role="menuitem" onClick={() => setMenuOpen(false)}>数据同步</a> : null}
         <button type="button" role="menuitem" disabled={isBusy} onClick={() => void onLogout()}>退出登录</button>
       </div> : null}
     </div>

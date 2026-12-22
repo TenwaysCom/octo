@@ -84,15 +84,9 @@ export const larkApprovalTaskSchema = z.object({
   historyBefore: z.iso.datetime({ offset: true }).optional(),
   tickets: z.object({ baseId: sourceId, tableId: sourceId }).strict().optional(),
   meegle: z.array(z.object({ projectKey: sourceId, workItemTypeKeys: z.array(sourceId).min(1) }).strict()).default([]),
-  readers: z.array(z.object({
-    masterUserId: sourceId,
-    sources: z.array(z.enum(["lark-approval", "lark-ticket", "meegle-workitem"])).min(1),
-    fields: z.array(z.enum(["form", "people", "opinions", "comments"])).default([]),
-    attachments: z.array(z.enum(["form", "timeline", "comment"])).default([]),
-    aiAllowedFields: z.array(sourceId).default([]),
-  }).strict()).default([]),
-}).strict().refine(task => new Set(task.readers.map(r => r.masterUserId)).size === task.readers.length,
-  "Each approval reader must have a single grant");
+  // Accept old deployments during cutover, but discard personal grants before use.
+  readers: z.unknown().optional(),
+}).strict().transform(({ readers: _legacy, ...task }) => task);
 export type LarkApprovalTask = z.infer<typeof larkApprovalTaskSchema>;
 
 const platformSyncSchedulerSchema = z.object({

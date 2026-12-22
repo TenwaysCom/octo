@@ -9,7 +9,7 @@ import { larkThreadTicketRangeSchema } from "../../domain/lark-thread-ticket-int
 import { readPlatformSyncConfig, DEFAULT_PLATFORM_SYNC_CONFIG_PATH } from "../../config/platform-sync-config.js";
 import { WEB_SESSION_COOKIE_NAME } from "../lark-auth/lark-auth.controller.js";
 import { resolveLarkWebSessionIdentity } from "../lark-auth/lark-auth.service.js";
-import { getWebWorkspaceAccess } from "../lark-auth/web-workspace-access.js";
+import { modulesFor } from "../lark-auth/web-workspace-access.js";
 
 export function createLarkThreadTicketIntakeController(deps: {
   ensureSession?: typeof resolveLarkWebSessionIdentity;
@@ -27,7 +27,7 @@ export function createLarkThreadTicketIntakeController(deps: {
       try { token = rawCookie ? decodeURIComponent(rawCookie.slice(WEB_SESSION_COOKIE_NAME.length + 1)) : undefined; } catch { /* Invalid session cookie is unauthenticated. */ }
       const session = await (deps.ensureSession ?? resolveLarkWebSessionIdentity)(token);
       if (!session.ok) return failure(401, "UNAUTHORIZED", "server.identity.resolved");
-      if (!getWebWorkspaceAccess(session.role).platformSync) return failure(403, "WORKSPACE_ACCESS_DENIED", "server.auth.checked");
+      if (modulesFor(session).sync !== 2) return failure(403, "WORKSPACE_ACCESS_DENIED", "server.auth.checked");
       const request = larkThreadTicketRangeSchema.parse(input.body);
       let scanRange = deps.scanRange;
       if (!scanRange) {

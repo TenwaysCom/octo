@@ -20,7 +20,7 @@ export class PostgresPlatformSearchStore {
 
   private get db() { return this.database ?? getSharedDatabase(); }
 
-  async search(input: { query: string; limit: number; offset: number; kind?: PlatformSearchRow["kind"] }) {
+  async search(input: { query: string; limit: number; offset: number; kinds?: PlatformSearchRow["kind"][]; kind?: PlatformSearchRow["kind"] }) {
     const query = input.query.toLowerCase();
     const numberQuery = query.replace(/^#/, "") || query;
     const result = await sql<PlatformSearchRow>`
@@ -51,6 +51,7 @@ export class PostgresPlatformSearchStore {
       where (strpos(lower(title), ${query}) > 0
         or strpos(lower(number), ${numberQuery}) > 0
         or strpos(lower(search_number), ${numberQuery}) > 0)
+      ${input.kinds ? sql`and kind in (${sql.join(input.kinds)})` : sql``}
       ${input.kind ? sql`and kind = ${input.kind}` : sql``}
       order by case when lower(number) = ${numberQuery} or lower(search_number) = ${numberQuery} then 0
         when lower(title) = ${query} then 1 else 2 end,

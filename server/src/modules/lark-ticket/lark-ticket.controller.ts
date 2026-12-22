@@ -22,7 +22,7 @@ import {
   updateLarkTicketField,
 } from "../../application/services/lark-ticket-field-update.service.js";
 import { executeLarkBaseWorkflow } from "../lark-base/lark-base-workflow.service.js";
-import { getWebWorkspaceAccess } from "../lark-auth/web-workspace-access.js";
+import { modulesFor } from "../lark-auth/web-workspace-access.js";
 import { PostgresLarkTicketThreadSyncStore, type LarkTicketThreadSyncStore } from "../../adapters/postgres/lark-ticket-thread-sync-store.js";
 
 const ticketSharedUrlQuerySchema = z.object({
@@ -110,20 +110,20 @@ export function createWebLarkTicketController(deps: {
     if (!session.ok) {
       return { ok: false as const, response: { statusCode: 401 as const, body: { ok: false as const, error: { errorCode: session.errorCode, errorMessage: session.errorMessage } } } };
     }
-    if (!getWebWorkspaceAccess(session.role).platformSync) {
+    if (modulesFor(session).ticket !== 2) {
       return { ok: false as const, response: { statusCode: 403 as const, body: { ok: false as const, error: { errorCode: "WORKSPACE_ACCESS_DENIED", errorMessage: "当前角色无权操作平台数据。" } } } };
     }
     return { ok: true as const, session };
   };
 
-  const resolveEvalSession = async (cookieHeader: string | undefined, body?: unknown) => {
+  const resolveEvalSession = async (cookieHeader: string | undefined, body?: unknown, write = false) => {
     const parsedRun = z.object({ actionRunId: z.string().trim().min(1).max(128) }).safeParse(body);
     const diagnostics = parsedRun.success ? { actionRunId: parsedRun.data.actionRunId } : {};
     const session = await resolveSession(readCookie(cookieHeader, WEB_SESSION_COOKIE_NAME));
     if (!session.ok) return { ok: false as const, response: { statusCode: 401, body: { ok: false as const, error: {
       ...diagnostics, layer: "server", module: "lark-ticket-eval-dataset", stage: "server.eval-dataset.auth", errorCode: session.errorCode, errorMessage: session.errorMessage,
     } } } };
-    if (!getWebWorkspaceAccess(session.role).platformLists) return { ok: false as const, response: { statusCode: 403, body: { ok: false as const, error: {
+    if (modulesFor(session).ticket < (write ? 2 : 1)) return { ok: false as const, response: { statusCode: 403, body: { ok: false as const, error: {
       ...diagnostics, layer: "server", module: "lark-ticket-eval-dataset", stage: "server.eval-dataset.auth", errorCode: "WORKSPACE_ACCESS_DENIED", errorMessage: "当前角色无权访问 Ticket 评测。",
     } } } };
     return { ok: true as const, session };
@@ -136,6 +136,7 @@ export function createWebLarkTicketController(deps: {
       if (!session.ok) {
         return { statusCode: 401, body: { ok: false as const, error: { ...diagnostics, errorCode: session.errorCode, errorMessage: session.errorMessage } } };
       }
+      if (!modulesFor(session).ticket) return { statusCode: 403, body: { ok: false as const, error: { errorCode: "WORKSPACE_ACCESS_DENIED", errorMessage: "无权执行该操作。" } } };
       try {
         const query = ticketSharedUrlQuerySchema.parse(input.query);
         const data = await service.loadSharedUrl({
@@ -183,6 +184,7 @@ export function createWebLarkTicketController(deps: {
       if (!session.ok) {
         return { statusCode: 401, body: { ok: false as const, error: { errorCode: session.errorCode, errorMessage: session.errorMessage } } };
       }
+      if (modulesFor(session).ticket !== 2) return { statusCode: 403, body: { ok: false as const, error: { errorCode: "WORKSPACE_ACCESS_DENIED", errorMessage: "无权执行该操作。" } } };
       try {
         const body = ticketSupportAnalysisUpdateSchema.parse(input.body);
         const data = await getAnalysisService().update({
@@ -246,6 +248,7 @@ export function createWebLarkTicketController(deps: {
     async loadPreparedMessages(input: { cookieHeader: string | undefined; recordId: string; query: unknown }) {
       const session = await resolveSession(readCookie(input.cookieHeader, WEB_SESSION_COOKIE_NAME));
       if (!session.ok) return { statusCode: 401, body: { ok: false as const, error: { errorCode: session.errorCode, errorMessage: session.errorMessage } } };
+      if (!modulesFor(session).ticket) return { statusCode: 403, body: { ok: false as const, error: { errorCode: "WORKSPACE_ACCESS_DENIED", errorMessage: "无权执行该操作。" } } };
       try {
         const query = ticketSharedUrlQuerySchema.parse(input.query);
         const snapshot = await getThreadStore().get({ baseId: query.baseId, tableId: query.tableId, recordId: input.recordId });
@@ -258,7 +261,7 @@ export function createWebLarkTicketController(deps: {
     },
 
     async createEvalSample(input: { cookieHeader: string | undefined; recordId: string; body: unknown }) {
-      const auth = await resolveEvalSession(input.cookieHeader, input.body);
+      const auth = await resolveEvalSession(input.cookieHeader, input.body, true);
       if (!auth.ok) return auth.response;
       const { session } = auth;
       try {
@@ -270,7 +273,7 @@ export function createWebLarkTicketController(deps: {
     },
 
     async updateEvalSample(input: { cookieHeader: string | undefined; sampleId: string; body: unknown }) {
-      const auth = await resolveEvalSession(input.cookieHeader, input.body);
+      const auth = await resolveEvalSession(input.cookieHeader, input.body, true);
       if (!auth.ok) return auth.response;
       const { session } = auth;
       try {
@@ -282,7 +285,7 @@ export function createWebLarkTicketController(deps: {
     },
 
     async createShadowEvalSample(input: { cookieHeader: string | undefined; recordId: string; body: unknown }) {
-      const auth = await resolveEvalSession(input.cookieHeader, input.body);
+      const auth = await resolveEvalSession(input.cookieHeader, input.body, true);
       if (!auth.ok) return auth.response;
       try {
         const request = createShadowEvalSampleSchema.parse(input.body);
@@ -341,6 +344,7 @@ export function createWebLarkTicketController(deps: {
       const auth = await resolveTicketWriteSession(input.cookieHeader);
       if (!auth.ok) return auth.response;
       const session = auth.session;
+      if (!modulesFor(session).meegle) return { statusCode: 403, body: { ok: false as const, error: { errorCode: "WORKSPACE_ACCESS_DENIED", errorMessage: "无权执行该操作。" } } };
       try {
         const body = ticketCreateMeegleSchema.parse(input.body);
         const result = await createLarkTicketMeegleWorkitem({

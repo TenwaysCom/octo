@@ -1,3 +1,4 @@
+import { testAccess } from "../lark-auth/workspace-fixtures.test-support.js";
 import express from "express";
 import { createServer, type Server } from "node:http";
 import { parseApprovalSnapshot } from "../../adapters/lark/approval-snapshot.js";
@@ -47,6 +48,7 @@ describe("approval web contract with isolated platform snapshots", () => {
   let base: string;
   let fixture: Awaited<ReturnType<typeof createTestPostgresDatabase>>;
   let config: ReturnType<typeof task>;
+  let grants: { fields: ("people" | "form" | "opinions" | "comments")[]; attachments: ("form" | "comment" | "timeline")[]; sources: string[] };
   let store: PostgresLarkApprovalStore;
   let platform: PostgresPlatformSyncStore;
   const image = Buffer.from("89504e470d0a1a0a", "hex");
@@ -65,6 +67,7 @@ describe("approval web contract with isolated platform snapshots", () => {
     vi.stubEnv("LARK_BASE_WORKFLOW_CONFIG_PATH", "does-not-exist");
     fixture = await createTestPostgresDatabase();
     config = task();
+    grants = { fields: ["people","form","opinions","comments"], attachments: ["form","comment","timeline"], sources: ["lark-approval","lark-ticket","meegle-workitem"] };
     const { db } = fixture;
     store = new PostgresLarkApprovalStore(db);
     platform = new PostgresPlatformSyncStore(db);
@@ -81,7 +84,13 @@ describe("approval web contract with isolated platform snapshots", () => {
     registerApprovalRoutes(app, {
       session: async token => token === "missing"
         ? { ok: false, errorCode: "REJECT", errorMessage: "private" }
-        : { ok: true, role: token === "denied" ? "guest" : "pm", tenantKey: token === "wrong" ? "other" : "tenant",
+        : { ok: true, role: "pm",
+          workspaceAccess: testAccess(token === "denied" ? {} : {
+            approval: grants.sources.includes("lark-approval") ? 1 : 0,
+            ticket: grants.sources.includes("lark-ticket") ? 1 : 0,
+            meegle: grants.sources.includes("meegle-workitem") ? 1 : 0,
+          }),
+          approvalScope: { fields: grants.fields, attachments: grants.attachments, aiAllowedFields: ["status","form.goal"] }, tenantKey: token === "wrong" ? "other" : "tenant",
           masterUserId: "user", baseUrl: "https://example.org", user: {} },
       task: async () => config, database: () => db, download,
     });
@@ -115,8 +124,8 @@ describe("approval web contract with isolated platform snapshots", () => {
     for (const ref of [{ ...approval("1").ref, approvalCode: "other" }, { ...ticket, tableId: "other" }, { ...work, projectKey: "other" }]) {
       expect((await related(ref)).status).toBe(404);
     }
-    config.readers = [];
-    expect((await get()).status).toBe(403);
+    expect(config).not.toHaveProperty("readers");
+    expect((await get()).status).toBe(200);
   });
 
   it("filters before totals with stable ties, literal search, time boundaries and independent applications", async () => {
@@ -164,7 +173,7 @@ describe("approval web contract with isolated platform snapshots", () => {
   });
 
   it("honors each field grant, with no indirect counts or paths through hidden objects", async () => {
-    const grant = config.readers[0];
+    const grant = grants;
     grant.fields = [];
     grant.sources = ["lark-approval", "meegle-workitem"];
     const a = (await (await get("/1")).json()).data;
@@ -178,11 +187,11 @@ describe("approval web contract with isolated platform snapshots", () => {
     grant.sources = ["lark-ticket", "meegle-workitem"];
     expect((await get()).status).toBe(403);
     expect((await (await related(ticket)).json()).data.confirmed).toHaveLength(1);
-    expect((await get("/1")).status).toBe(404);
+    expect((await get("/1")).status).toBe(403);
   });
 
   it("keeps hidden comment timestamps out of summaries, related targets and visible revisions", async () => {
-    const grant = config.readers[0];
+    const grant = grants;
     grant.fields = [];
     const ref = approval("1").ref;
     // Older snapshots only have the all-fields timestamp, which can include a private comment.
@@ -221,10 +230,10 @@ describe("approval web contract with isolated platform snapshots", () => {
   it("checks ownership and current permission before fetching, limits inline and sanitizes file errors", async () => {
     const path = "/1/attachments/form1";
     expect((await get("/2/attachments/form1")).status).toBe(404);
-    config.readers[0].attachments = [];
+    grants.attachments = [];
     expect((await get(path)).status).toBe(404);
     expect(download).not.toHaveBeenCalled();
-    config.readers[0].attachments = ["form", "comment", "timeline"];
+    grants.attachments = ["form", "comment", "timeline"];
     for (const owner of ["form", "comment", "timeline"]) {
       const response = await get("/1/attachments/" + owner + "1", { disposition: "inline" });
       expect(response.headers.get("content-disposition")).toContain("inline");
@@ -334,10 +343,10 @@ describe("approval web contract with isolated platform snapshots", () => {
   it("checks event health only for authorized approval reads and degrades on an unreadable queue", async () => {
     config.enabled = true;
     const next = vi.spyOn(PostgresLarkApprovalEventStore.prototype, "nextAt").mockRejectedValue(new Error("private queue"));
-    config.readers[0].sources = ["lark-ticket", "meegle-workitem"];
+    grants.sources = ["lark-ticket", "meegle-workitem"];
     expect((await (await related(ticket)).json()).data.sync).toEqual({ state: "partial", reason: "scope_limited", lastSuccessAt: null });
     expect(next).not.toHaveBeenCalled();
-    config.readers[0].sources.push("lark-approval");
+    grants.sources.push("lark-approval");
     expect((await (await get()).json()).data.sync).toMatchObject({ state: "partial", reason: "approval_incomplete" });
     expect(next).toHaveBeenCalledTimes(1);
   });

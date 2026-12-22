@@ -11,7 +11,7 @@ test("Ticket app deep links preserve the complete identity and require platform 
   const route = getWorkspaceRoute(hash);
   assert.equal(route.page, "lark-app");
   assert.equal(canAccessWorkspaceRoute({ platformLists: false }, route), false);
-  assert.equal(canAccessWorkspaceRoute({ platformLists: true }, route), true);
+  assert.equal(canAccessWorkspaceRoute({ modules: { ticket: 1 } }, route), true);
   assert.equal(parseLarkTicketAppHash("#lark-app-thread-analysis?recordId=rec1").invalid, true);
   assert.equal(parseLarkTicketAppHash("#lark-app-thread-analysis-other"), null);
   assert.equal(findLarkAppTicket([{ ...ticket, baseId: "other" }, ticket], ticket), ticket);

@@ -1,10 +1,11 @@
+import { testAccess } from "../lark-auth/workspace-fixtures.test-support.js";
 import type { PlatformSyncStore } from "../../adapters/postgres/platform-sync-store.js";
 import { PlatformDataService } from "../../application/services/platform-data.service.js";
 import { createWebMeegleWorkitemPreviewController } from "./platform-data.controller.js";
 
 const ref = { projectKey: "demo", workItemTypeKey: "story", workItemId: "1200034000500060007" };
 const base = { ...ref, title: "Returns", syncedAt: "2026-12-17T00:00:00.000Z" };
-const session = { ok: true, role: "dev", masterUserId: "current-user", user: {} };
+const session = { ok: true, workspaceAccess: testAccess({ ticket: 1, github: 1, meegle: 1 }), masterUserId: "current-user", user: {} };
 const live = { id: ref.workItemId, type: "story", name: "Returns", key: "K", status: "Open" };
 const document = "https://abc.larksuite.com/docx/Story";
 const ticket = "https://abc.larksuite.com/base/APP?table=T&record=R";
@@ -37,7 +38,7 @@ describe("Meegle work item preview", () => {
     const { controller, ensureSession, store } = setup();
     ensureSession.mockResolvedValueOnce({ ok: false, errorCode: "UNAUTHENTICATED" });
     expect((await controller(input)).statusCode).toBe(401);
-    ensureSession.mockResolvedValueOnce({ ...session, role: "guest" });
+    ensureSession.mockResolvedValueOnce({ ...session, workspaceAccess: testAccess({}) });
     expect((await controller(input)).statusCode).toBe(403);
     for (const extra of [{ projectKey: "" }, { workItemTypeKey: "../other" }, { workItemId: "x" }, { url: document }, { comments: "yes" }, { attachments: "true" }]) {
       expect((await controller({ ...input, query: { ...ref, ...extra } })).statusCode).toBe(400);

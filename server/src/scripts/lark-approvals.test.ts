@@ -10,7 +10,7 @@ describe("approval command and source validation", () => {
       enabled: true, readers: [{ masterUserId: "reader", sources: ["lark-approval"] }],
     } } } });
     const task = resolveLarkApprovalTask(scheduler)!;
-    expect(task.readers).toHaveLength(1);
+    expect(task).not.toHaveProperty("readers");
     expect(approvalFlowChanges({ task, hours: 3, flows: [], now: Date.parse(to) + 60_000,
       checkpoint: { platform: "lark", scopeKey: "scope", watermarkUpdatedAt: to, lastSuccessAt: to },
     })).toMatchObject({ to, stale: false, partial: false });
@@ -52,10 +52,7 @@ describe("approval command and source validation", () => {
       larkBase: [{ baseId: "base", tableId: "table" }], meegle: [{ projectKey: "p", workItemTypeKeys: ["story"] }],
       scheduler: { tasks: { larkApprovals: { tenantKey: "tenant", approvalCode: "definition", startAt: "2026-01-01T00:00:00Z", ...extra } } },
     });
-    expect(parse({ readers: [reader] }).scheduler.tasks.larkApprovals?.readers[0]).toMatchObject({
-      ...reader, fields: [], attachments: [], aiAllowedFields: [],
-    });
-    expect(() => parse({ readers: [reader, reader] })).toThrow();
+    expect(parse({ readers: [reader, reader] }).scheduler.tasks.larkApprovals).not.toHaveProperty("readers");
     expect(() => parse({ tickets: { baseId: "base", tableId: "other" } })).toThrow();
     expect(() => parse({ meegle: [{ projectKey: "p", workItemTypeKeys: ["task"] }] })).toThrow();
   });

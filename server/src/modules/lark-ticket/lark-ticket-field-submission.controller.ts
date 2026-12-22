@@ -5,7 +5,7 @@ import { toLarkTicketSourceError, LarkTicketError } from "../../application/serv
 import { ticketFieldSubmissionSchema, ticketSubmissionReferenceSchema } from "../../domain/lark-ticket-field-submission.js";
 import { resolveLarkWebSessionIdentity } from "../lark-auth/lark-auth.service.js";
 import { WEB_SESSION_COOKIE_NAME } from "../lark-auth/lark-auth.controller.js";
-import { getWebWorkspaceAccess } from "../lark-auth/web-workspace-access.js";
+import { modulesFor } from "../lark-auth/web-workspace-access.js";
 
 export function createTicketFieldSubmissionController(deps: {
   service?: ReturnType<typeof createTicketFieldSubmissionService>;
@@ -21,7 +21,7 @@ export function createTicketFieldSubmissionController(deps: {
       const rawCookie = input.cookieHeader?.split(";").map((part) => part.trim()).find((part) => part.startsWith(`${WEB_SESSION_COOKIE_NAME}=`))?.slice(WEB_SESSION_COOKIE_NAME.length + 1);
       const session = await (deps.resolveSession ?? resolveLarkWebSessionIdentity)(rawCookie ? decodeURIComponent(rawCookie) : undefined);
       if (!session.ok) return { statusCode: 401, body: { ok: false, error: { ...diagnostics, errorCode: session.errorCode, errorMessage: session.errorMessage } } };
-      if (!getWebWorkspaceAccess(session.role).platformSync) throw new TicketSubmissionError("WORKSPACE_ACCESS_DENIED", "当前角色无权修改 Ticket。", 403);
+      if (modulesFor(session).ticket !== 2) throw new TicketSubmissionError("WORKSPACE_ACCESS_DENIED", "当前角色无权修改 Ticket。", 403);
       const request = operation === "submit" ? ticketFieldSubmissionSchema.parse(input.payload) : ticketSubmissionReferenceSchema.parse(input.payload);
       if (request.expectedUserId !== session.masterUserId) throw new TicketSubmissionError("TICKET_ACCOUNT_CHANGED", "登录账号已变化，未发送旧账号的修改。", 409);
       const ref = { masterUserId: session.masterUserId, larkBaseUrl: session.baseUrl, baseId: request.baseId, tableId: request.tableId,

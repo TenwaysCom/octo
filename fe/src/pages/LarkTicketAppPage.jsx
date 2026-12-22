@@ -108,7 +108,7 @@ export function LarkTicketAppPage({ apiBaseUrl, appHash, profile, ticketFieldEdi
   const creating = creation.status === "running";
   const hasMeegle = Boolean(ticket?.meegleLink?.trim() || creation.status === "done" || creation.errorCode === "MEEGLE_LINK_ALREADY_EXISTS");
   const meegleLinks = [...new Set((ticket?.meegleLink || "").split(/\r?\n/).map((value) => getLarkTicketResourceUrl(value.trim())).filter(Boolean))];
-  const canEdit = Boolean(profile.workspaceAccess?.platformSync);
+  const canEdit = Boolean(profile.workspaceAccess?.modules?.ticket === 2);
   const saveField = (field, option) => canEdit
     ? fieldEdits.submit({ ticket, field, value: option.label, optionUserId: option.userId })
     : Promise.reject(new Error("没有修改 Ticket 的权限。"));
@@ -156,7 +156,7 @@ export function LarkTicketAppPage({ apiBaseUrl, appHash, profile, ticketFieldEdi
                     <a href={getLarkTicketDetailHash(ticket.recordId)} target="_blank" rel="noreferrer">完整详情 ↗</a>
                     <SafeLink href={ticket.larkMessageLink}>原始讨论</SafeLink>
                     <span className="lark-app__resource-actions" role="group" aria-label="关联资源">
-                      {canEdit && !hasMeegle ? <button type="button" disabled={creating || saveStatus.pending > 0 || saveStatus.blocked}
+                      {canEdit && profile.workspaceAccess?.modules?.meegle && !hasMeegle ? <button type="button" disabled={creating || saveStatus.pending > 0 || saveStatus.blocked}
                         title={saveStatus.pending ? "请等待属性保存完成后再创建" : undefined} onClick={createMeegle}>
                         {creating ? "正在创建 Meegle…" : "创建 Meegle"}
                       </button> : null}

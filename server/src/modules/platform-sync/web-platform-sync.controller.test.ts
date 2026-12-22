@@ -1,3 +1,4 @@
+import { testAccess } from "../lark-auth/workspace-fixtures.test-support.js";
 import { vi } from "vitest";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -61,7 +62,7 @@ function createController(service = {
       coordinator,
       statusStore,
       shadowStore,
-      ensureSession: async () => ({ ok: true, masterUserId: "user_1", baseUrl: "https://open.larksuite.com", role: "devops", user: {} } as never),
+      ensureSession: async () => ({ ok: true, masterUserId: "user_1", baseUrl: "https://open.larksuite.com", workspaceAccess: testAccess({ sync: 2 }), user: {} } as never),
       loadConfig: async () => config,
     }),
   };
@@ -187,7 +188,7 @@ describe("web platform sync controller", () => {
       coordinator,
       statusStore,
       shadowStore,
-      ensureSession: async () => ({ ok: true, masterUserId: "user_1", baseUrl: "https://open.larksuite.com", role: "devops", user: {} } as never),
+      ensureSession: async () => ({ ok: true, masterUserId: "user_1", baseUrl: "https://open.larksuite.com", workspaceAccess: testAccess({ sync: 2 }), user: {} } as never),
       loadConfig: async () => ({
         ...config,
         scheduler: { enabled: true, tasks: { shadow: { enabled: true } } },
@@ -209,7 +210,7 @@ describe("web platform sync controller", () => {
         runStatus: "running", lastRunAt: "2026-11-04T01:00:00Z",
       }]);
       const controller = createWebPlatformSyncController({ ...mocks,
-        ensureSession: async () => ({ ok: true, masterUserId: "user_1", role: "devops" } as never),
+        ensureSession: async () => ({ ok: true, masterUserId: "user_1", workspaceAccess: testAccess({ sync: 2 }) } as never),
         loadConfig: async () => ({ ...config, scheduler: { enabled: true, tasks: {
           shadow: { enabled: false }, larkTicketDoneReaction: { enabled: true, intervalMinutes: 10, overlapMinutes: 5, targetStatus: "Resolved" },
         } } }),
@@ -230,7 +231,7 @@ describe("web platform sync controller", () => {
       mocks.statusStore.list.mockResolvedValueOnce([]).mockResolvedValueOnce(options.statuses ?? []);
       const controller = createWebPlatformSyncController({
         ...mocks,
-        ensureSession: async () => ({ ok: true, masterUserId: "user_1", role: "devops" } as never),
+        ensureSession: async () => ({ ok: true, masterUserId: "user_1", workspaceAccess: testAccess({ sync: 2 }) } as never),
         loadConfig: async () => ({
           ...config,
           scheduler: {
@@ -262,7 +263,7 @@ describe("web platform sync controller", () => {
         const mocks = createController();
         const controller = createWebPlatformSyncController({
           ...mocks,
-          ensureSession: async () => ({ ok: true, masterUserId: "user_1", role: "devops" } as never),
+          ensureSession: async () => ({ ok: true, masterUserId: "user_1", workspaceAccess: testAccess({ sync: 2 }) } as never),
         });
         await expect(controller.list({ cookieHeader: "octo_web_session=session" })).resolves.toMatchObject({
           statusCode: 200, body: { data: { backgroundTasks: [
@@ -391,7 +392,7 @@ describe("web platform sync controller", () => {
       coordinator,
       statusStore,
       shadowStore,
-      ensureSession: async () => ({ ok: true, masterUserId: "user_1", baseUrl: "https://open.larksuite.com", role: "devops", user: {} } as never),
+      ensureSession: async () => ({ ok: true, masterUserId: "user_1", baseUrl: "https://open.larksuite.com", workspaceAccess: testAccess({ sync: 2 }), user: {} } as never),
       loadConfig: async () => ({
         ...config,
         meegle: config.meegle.map((target) => ({
@@ -467,7 +468,7 @@ describe("web platform sync controller", () => {
     const controller = createWebPlatformSyncController({
       service,
       coordinator,
-      ensureSession: async () => ({ ok: true, masterUserId: "user_1", baseUrl: "https://open.larksuite.com", role: "devops", user: {} } as never),
+      ensureSession: async () => ({ ok: true, masterUserId: "user_1", baseUrl: "https://open.larksuite.com", workspaceAccess: testAccess({ sync: 2 }), user: {} } as never),
       loadConfig: async () => ({ ...config, github: config.github.slice(0, 2) }),
     });
     const result = await controller.sync({
@@ -483,7 +484,7 @@ describe("web platform sync controller", () => {
     const { service } = createController();
     const controller = createWebPlatformSyncController({
       service,
-      ensureSession: async () => ({ ok: true, masterUserId: "user_1", baseUrl: "https://open.larksuite.com", role: "dev", user: {} } as never),
+      ensureSession: async () => ({ ok: true, masterUserId: "user_1", baseUrl: "https://open.larksuite.com", workspaceAccess: testAccess({}), user: {} } as never),
       loadConfig: async () => config,
     });
 
@@ -511,7 +512,7 @@ describe("web platform sync controller", () => {
     const controller = createWebPlatformSyncController({
       service,
       coordinator,
-      ensureSession: async () => ({ ok: true, masterUserId: "user_1", baseUrl: "https://open.larksuite.com", role: "devops", user: {} } as never),
+      ensureSession: async () => ({ ok: true, masterUserId: "user_1", baseUrl: "https://open.larksuite.com", workspaceAccess: testAccess({ sync: 2 }), user: {} } as never),
       loadConfig: async () => config,
     });
 

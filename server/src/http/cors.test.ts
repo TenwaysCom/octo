@@ -22,7 +22,7 @@ describe("cors middleware", () => {
     middleware(req, res, next);
 
     expect(res.header).toHaveBeenCalledWith("Access-Control-Allow-Origin", "*");
-    expect(res.header).toHaveBeenCalledWith("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
+    expect(res.header).toHaveBeenCalledWith("Access-Control-Allow-Methods", "GET,POST,PUT,OPTIONS");
     expect(res.header).toHaveBeenCalledWith("Access-Control-Allow-Headers", "Content-Type, master-user-id");
     expect(next).toHaveBeenCalledOnce();
   });

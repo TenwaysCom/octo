@@ -28,6 +28,7 @@ export function createWeKnoraController(deps: {
     try {
       const session = await (deps.resolveSession ?? resolveLarkWebSessionIdentity)(readSession(input.cookieHeader));
       if (!session.ok) return fail(401, "UNAUTHORIZED", "auth");
+      if (!session.workspaceAccess?.modules.ticket) return fail(403, "WORKSPACE_ACCESS_DENIED", "auth");
       if (!z.object({}).strict().safeParse(input.query).success) return fail(400, "INVALID_REQUEST", "validation");
       const env = deps.env ?? process.env;
       const publishToken = env.WEKNORA_PUBLISH_TOKEN?.trim();

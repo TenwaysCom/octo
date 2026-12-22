@@ -7,24 +7,24 @@ export const WORKSPACE_ROUTES = [
   { page: "github-pull-requests", hash: "#github-pull-requests", label: "GitHub PR", icon: "↗", title: "GitHub PR" },
   { page: "integrations", hash: "#integrations", label: "平台授权", icon: "⚙", title: "Integrations" },
   { page: "sync", hash: "#sync", label: "数据同步", title: "数据同步" },
+  { page: "workspace-roles", hash: "#workspace-roles", label: "角色与权限", title: "角色与权限" },
   { page: "shortcuts", hash: "#shortcuts", label: "快捷键", title: "快捷键" },
 ];
 
-export const WORKSPACE_NAVIGATION_ROUTES = WORKSPACE_ROUTES.filter((route) => !["integrations", "sync", "shortcuts"].includes(route.page));
+export const WORKSPACE_NAVIGATION_ROUTES = WORKSPACE_ROUTES.filter((route) => !["integrations", "sync", "workspace-roles", "shortcuts"].includes(route.page));
 export const INTEGRATIONS_ROUTE = WORKSPACE_ROUTES.find((route) => route.page === "integrations");
 export const SYNC_ROUTE = WORKSPACE_ROUTES.find((route) => route.page === "sync");
-export const INTEGRATIONS_SUBROUTES = WORKSPACE_ROUTES.filter((route) => ["integrations", "sync", "shortcuts"].includes(route.page));
+export const INTEGRATIONS_SUBROUTES = WORKSPACE_ROUTES.filter((route) => ["integrations", "sync", "workspace-roles", "shortcuts"].includes(route.page));
 export const WORKSPACE_BREADCRUMB_LIMIT = 5;
-const PLATFORM_LIST_PAGES = new Set(["lark-app", "lark-tickets", "lark-ticket-detail", "meegle-workitems", "meegle-sprints", "meegle-sprint-detail", "github-pull-requests"]);
+const requiredModule = new Map([
+  ["lark-app", "ticket"], ["lark-tickets", "ticket"], ["lark-ticket-detail", "ticket"],
+  ["meegle-workitems", "meegle"], ["meegle-sprints", "meegle"], ["meegle-sprint-detail", "meegle"],
+  ["github-pull-requests", "github"], ["sync", "sync"], ["workspace-roles", "admin"],
+]);
 
 export function canAccessWorkspaceRoute(workspaceAccess, route) {
-  if (PLATFORM_LIST_PAGES.has(route.page)) {
-    return Boolean(workspaceAccess?.platformLists);
-  }
-  if (route.page === "sync") {
-    return Boolean(workspaceAccess?.platformSync);
-  }
-  return true;
+  const key = requiredModule.get(route.page);
+  return !key || Boolean(workspaceAccess?.modules?.[key]);
 }
 
 export function getWorkspaceNavigationRoutes(workspaceAccess) {

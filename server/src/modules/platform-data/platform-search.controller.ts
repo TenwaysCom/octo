@@ -6,7 +6,7 @@ import { getActionRunId } from "../../application/action-error-envelope.js";
 import { logger } from "../../logger.js";
 import { resolveLarkWebSessionIdentity } from "../lark-auth/lark-auth.service.js";
 import { WEB_SESSION_COOKIE_NAME } from "../lark-auth/lark-auth.controller.js";
-import { getWebWorkspaceAccess } from "../lark-auth/web-workspace-access.js";
+import { modulesFor, searchModules } from "../lark-auth/web-workspace-access.js";
 
 const searchQuerySchema = z.object({
   q: z.string().trim().min(1).max(200),
@@ -36,11 +36,14 @@ export function createWebPlatformSearchController(deps: {
       try { token = rawCookie ? decodeURIComponent(rawCookie) : undefined; } catch { token = undefined; }
       const session = await ensureSession(token);
       if (!session.ok) return fail(401, session.errorCode, session.errorMessage);
-      if (!getWebWorkspaceAccess(session.role).platformLists) return fail(403, "WORKSPACE_ACCESS_DENIED", "当前角色无权查看平台列表。");
+      const modules = modulesFor(session);
+      const kinds = (Object.keys(searchModules) as (keyof typeof searchModules)[]).filter(k => modules[searchModules[k]]);
+      if (!kinds.length || (input.operation !== "search" && !modules.ticket)) return fail(403, "WORKSPACE_ACCESS_DENIED", "当前角色无权查看平台列表。");
       let data;
       if (input.operation === "search") {
         const query = searchQuerySchema.parse(input.query);
-        data = await service.search({ query: query.q, limit: query.limit, offset: query.offset, ...(query.kind ? { kind: query.kind } : {}) });
+        if (query.kind && !kinds.includes(query.kind)) return fail(403, "WORKSPACE_ACCESS_DENIED", "无权搜索此模块。");
+        data = await service.search({ kinds, query: query.q, limit: query.limit, offset: query.offset, ...(query.kind ? { kind: query.kind } : {}) });
       } else {
         z.object({}).strict().parse(input.query);
         data = await service.listTicketFilterOptions();

@@ -14,7 +14,7 @@ import {
 import { getResolvedUserStore } from "../../adapters/postgres/resolved-user-store.js";
 import { resolveLarkWebSessionIdentity } from "../lark-auth/lark-auth.service.js";
 import { WEB_SESSION_COOKIE_NAME } from "../lark-auth/lark-auth.controller.js";
-import { getWebWorkspaceAccess } from "../lark-auth/web-workspace-access.js";
+import { modulesFor } from "../lark-auth/web-workspace-access.js";
 import { prepareAcpKimiEventStream, writeAcpKimiEvent } from "../acp-kimi/event-stream.js";
 import { logger } from "../../logger.js";
 
@@ -64,7 +64,7 @@ export function createWebMeegleSprintAiController(deps: {
   async function resolveIdentity(cookieHeader: string | undefined) {
     const session = await resolveSession(readCookie(cookieHeader, WEB_SESSION_COOKIE_NAME));
     if (!session.ok) return { ok: false as const, statusCode: 401, errorCode: session.errorCode, errorMessage: session.errorMessage };
-    if (!getWebWorkspaceAccess(session.role).platformLists) return { ok: false as const, statusCode: 403, errorCode: "WORKSPACE_ACCESS_DENIED", errorMessage: "当前角色无权查看平台列表。" };
+    if (!modulesFor(session).meegle) return { ok: false as const, statusCode: 403, errorCode: "WORKSPACE_ACCESS_DENIED", errorMessage: "当前角色无权查看平台列表。" };
     const operatorLarkId = await resolveOperatorLarkId(session.masterUserId);
     if (!operatorLarkId) return { ok: false as const, statusCode: 403, errorCode: "IDENTITY_NOT_FOUND", errorMessage: "当前 Web 会话没有可用的 Lark 身份。" };
     return { ok: true as const, operatorLarkId };

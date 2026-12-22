@@ -1,0 +1,21 @@
+.workspace-roles { min-width: 0; overflow: auto; padding: clamp(16px, 3vw, 40px); color: inherit; }
+.workspace-roles header, .workspace-roles nav { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.workspace-roles header > div { margin-right: auto; }
+.workspace-roles h1, .workspace-roles h3 { margin: 12px 0; }
+.workspace-roles fieldset { border: 0; padding: 0; margin: 18px 0; min-width: 0; }
+.workspace-roles nav { border-bottom: 1px solid #d9e0e7; margin-bottom: 20px; }
+.workspace-roles nav button { color: inherit; background: transparent; border: 0; border-bottom: 3px solid transparent; padding: 12px; cursor: pointer; }
+.workspace-roles nav [aria-pressed="true"] { border-color: #186c65; font-weight: 650; }
+.workspace-roles p, .workspace-roles li { line-height: 1.7; font-size: 14px; }
+.workspace-roles .role-scroll { max-height: 56vh; overflow: auto; border: 1px solid #d9e0e7; border-radius: 10px; margin: 18px 0; }
+.workspace-roles table { border-collapse: separate; border-spacing: 0; width: 100%; font-size: 14px; text-align: left; }
+.workspace-roles :is(td,th) { padding: 12px; border-bottom: 1px solid #e1e6eb; white-space: nowrap; }
+.workspace-roles tr > th:first-child { position: sticky; left: 0; background: Canvas; z-index: 1; }
+.workspace-roles thead th { position: sticky; top: 0; background: Canvas; z-index: 2; }
+.workspace-roles thead tr > th:first-child { z-index: 3; }
+.workspace-roles input:not([type="checkbox"]), .workspace-roles select { color: inherit; background: Canvas; padding: 8px; border: 1px solid #bcc9d6; border-radius: 6px; }
+.workspace-roles input[type="checkbox"] { accent-color: #186c65; width: 16px; height: 16px; }
+.workspace-roles small { display: block; opacity: .75; font-weight: 400; margin-top: 5px; }
+.workspace-roles label { display: inline-flex; align-items: center; gap: 6px; padding: 6px 14px 6px 0; }
+.workspace-roles summary { cursor: pointer; }
+.workspace-roles details { border-left: 3px solid #186c65; padding: 8px 16px; margin: 20px 0; }

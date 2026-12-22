@@ -5,7 +5,7 @@
  */
 
 import { createHash, randomBytes } from "node:crypto";
-import { getWebWorkspaceAccess, type WebWorkspaceAccess } from "./web-workspace-access.js";
+import { effectiveAccess, approvalScope, type ApprovalScope, type WebWorkspaceAccess } from "./web-workspace-access.js";
 import {
   getSharedOauthSessionStore,
 } from "../../adapters/postgres/lark-oauth-session-store.js";
@@ -924,7 +924,7 @@ async function resolveLarkWebSession(
   sessionToken: string | undefined,
   overrides?: Partial<LarkAuthServiceDeps>,
 ): Promise<
-  | { ok: true; masterUserId: string; baseUrl: string; identityVerified: boolean; tenantKey?: string; role?: string; meegleUserKey?: string; user: LarkWebAuthUser }
+  | { ok: true; masterUserId: string; baseUrl: string; identityVerified: boolean; tenantKey?: string; workspaceAccess: WebWorkspaceAccess; approvalScope: ApprovalScope; meegleUserKey?: string; user: LarkWebAuthUser }
   | { ok: false; errorCode: string; errorMessage: string }
 > {
   if (!sessionToken) {
@@ -942,13 +942,16 @@ async function resolveLarkWebSession(
     return { ok: false, errorCode: "UNAUTHENTICATED", errorMessage: "User is unavailable." };
   }
 
+  const policy = user.larkTenantKey ? await getResolvedStore(deps).workspacePolicy?.(user.larkTenantKey) : undefined;
+  const workspaceAccess = effectiveAccess(policy, user.id);
   return {
     ok: true,
+    workspaceAccess,
+    approvalScope: approvalScope(workspaceAccess, policy),
     masterUserId: session.masterUserId,
     baseUrl: session.baseUrl,
     identityVerified: sessionToken.startsWith(VERIFIED_WEB_SESSION_PREFIX),
     tenantKey: user.larkTenantKey ?? undefined,
-    role: user.role ?? undefined,
     meegleUserKey: user.meegleUserKey ?? undefined,
     user: {
       larkName: user.larkName ?? undefined,
@@ -973,7 +976,7 @@ export async function ensureLarkWebSession(
 export async function resolveLarkWebSessionIdentity(
   sessionToken: string | undefined,
   overrides?: Partial<LarkAuthServiceDeps>,
-): Promise<{ ok: true; masterUserId: string; baseUrl: string; tenantKey?: string; role?: string; meegleUserKey?: string; user: LarkWebAuthUser } | { ok: false; errorCode: string; errorMessage: string }> {
+): Promise<{ ok: true; masterUserId: string; baseUrl: string; tenantKey?: string; workspaceAccess?: WebWorkspaceAccess; approvalScope?: ApprovalScope; meegleUserKey?: string; user: LarkWebAuthUser } | { ok: false; errorCode: string; errorMessage: string }> {
   return resolveLarkWebSession(sessionToken, overrides);
 }
 
@@ -1007,7 +1010,7 @@ export async function getLarkWebProfile(
     })
     : undefined;
 
-  const roleAccess = getWebWorkspaceAccess(resolvedUser?.role ?? session.role);
+  const roleAccess = session.workspaceAccess;
   return {
     ok: true,
     profile: {

@@ -1,3 +1,4 @@
+import { testPolicy } from "../lark-auth/workspace-fixtures.test-support.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Kysely } from "kysely";
 import { PostgresOauthSessionStore } from "../../adapters/postgres/lark-oauth-session-store.js";
@@ -105,13 +106,14 @@ describe("lark-auth.service", () => {
     })).resolves.toMatchObject({ ok: false, errorCode: "WEB_PLUGIN_LOGIN_INVALID" });
   });
 
-  it("requires verified identity before granting IT data queries to a plugin session", async () => {
+  it("requires verified identity before granting Data queries to a plugin session", async () => {
     const user = await resolvedUserStore.create({
       status: "active",
       larkTenantKey: "tenant_data_query",
       larkId: "ou_data_query",
       role: "IT",
     });
+    resolvedUserStore.workspacePolicy = async () => testPolicy(user.id, { data: 1 });
     await tokenStore.save({
       masterUserId: user.id,
       tenantKey: "tenant_data_query",
@@ -132,13 +134,13 @@ describe("lark-auth.service", () => {
     const profile = await getLarkWebProfile(completed.sessionToken);
     expect(profile).toMatchObject({
       ok: true,
-      profile: { workspaceAccess: { platformLists: false, platformSync: false, dataQuery: false, dataQueryRequiresVerification: true } },
+      profile: { workspaceAccess: { modules: { data: 1, ticket: 0 }, dataQuery: false, dataQueryRequiresVerification: true } },
     });
     if (!profile.ok) throw new Error("Expected authenticated web profile");
     expect(profile.profile.user).not.toHaveProperty("role");
     expect(profile.profile).not.toHaveProperty("role");
 
-    await resolvedUserStore.update({ ...user, role: "viewer" });
+    resolvedUserStore.workspacePolicy = async () => undefined;
     await expect(getLarkWebProfile(completed.sessionToken)).resolves.toMatchObject({
       ok: true,
       profile: { workspaceAccess: { dataQuery: false } },
@@ -149,8 +151,9 @@ describe("lark-auth.service", () => {
     });
   });
 
-  it("grants IT queries to an OAuth-verified session, rejects changed tokens and follows role revocation", async () => {
+  it("grants Data queries to an OAuth-verified session, rejects changed tokens and follows role revocation", async () => {
     const user = await resolvedUserStore.create({ status: "active", larkTenantKey: "tenant_verified_query", larkId: "ou_verified_query", role: "IT" });
+    resolvedUserStore.workspacePolicy = async () => testPolicy(user.id, { data: 1 });
     await startLarkOauthSession({ state: "verified_query_state", baseUrl: "https://open.larksuite.com" });
     const replies = [
       { code: 0, app_access_token: "fixture_app_token" },
@@ -166,7 +169,7 @@ describe("lark-auth.service", () => {
     if (result.kind !== "ready") throw new Error("Expected verified OAuth session");
     await expect(getLarkWebProfile(result.sessionToken)).resolves.toMatchObject({ ok: true, profile: { workspaceAccess: { dataQuery: true, dataQueryRequiresVerification: false } } });
     await expect(getLarkWebProfile(result.sessionToken.replace("verified-v1.", ""))).resolves.toMatchObject({ ok: false, errorCode: "UNAUTHENTICATED" });
-    await resolvedUserStore.update({ ...user, role: "viewer" });
+    resolvedUserStore.workspacePolicy = async () => undefined;
     await expect(getLarkWebProfile(result.sessionToken)).resolves.toMatchObject({ ok: true, profile: { workspaceAccess: { dataQuery: false, dataQueryRequiresVerification: false } } });
   });
 
@@ -180,6 +183,7 @@ describe("lark-auth.service", () => {
       githubId: "octo",
       role: "devops",
     });
+    resolvedUserStore.workspacePolicy = async () => testPolicy(user.id, { ticket: 2 });
     await tokenStore.save({
       masterUserId: user.id,
       tenantKey: "tenant_profile",
@@ -213,7 +217,7 @@ describe("lark-auth.service", () => {
       ok: true,
       profile: {
         user: { githubId: "octo" },
-        workspaceAccess: { platformLists: true, platformSync: true, dataQuery: false },
+        workspaceAccess: { modules: { ticket: 2, sync: 0 }, dataQuery: false },
         larkAuthorization: { status: "ready" },
         meegleAuthorization: { status: "ready" },
       },

@@ -1,6 +1,7 @@
+import { testAccess } from "../lark-auth/workspace-fixtures.test-support.js";
 import { createWebLarkTicketController } from "./lark-ticket.controller.js";
 
-const pmSession = { ok: true as const, masterUserId: "user_1", baseUrl: "https://open.larksuite.com", role: "pm", user: {} };
+const pmSession = { ok: true as const, masterUserId: "user_1", baseUrl: "https://open.larksuite.com", workspaceAccess: testAccess({ ticket: 2, meegle: 1 }), user: {} };
 function createFieldUpdateService() {
   return {
     update: vi.fn().mockResolvedValue({
@@ -44,7 +45,7 @@ describe("web Lark Ticket field actions authorization", () => {
   });
 
   it.each([
-    { session: { ...pmSession, role: "dev" }, status: 403 },
+    { session: { ...pmSession, workspaceAccess: testAccess({ ticket: 1 }) }, status: 403 },
     { session: { ok: false, errorCode: "UNAUTHENTICATED" }, status: 401 },
   ])("protects solution writes with existing session permissions (%#)", async ({ session, status }) => {
     const fieldUpdateService = createFieldUpdateService();
@@ -83,7 +84,7 @@ describe("web Lark Ticket field actions authorization", () => {
   it("rejects ticket writes for roles without platformSync access", async () => {
     const fieldUpdateService = createFieldUpdateService();
     const controller = createWebLarkTicketController({
-      resolveSession: vi.fn().mockResolvedValue({ ...pmSession, role: "dev" }),
+      resolveSession: vi.fn().mockResolvedValue({ ...pmSession, workspaceAccess: testAccess({ ticket: 1 }) }),
       fieldUpdateService,
     });
 

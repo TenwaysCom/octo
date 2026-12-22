@@ -33,6 +33,7 @@ const WORKSPACE_PAGE_COMPONENTS = {
   "lark-app": LarkTicketAppPage,
   integrations: SettingsIntegrationsPage,
   sync: SyncStatusPage,
+  "workspace-roles": lazy(() => import("../pages/WorkspaceRolesPage.jsx")),
   shortcuts: KeyboardShortcutsPage,
   "lark-ticket-detail": LarkTicketDetailPage,
   "lark-tickets": PlatformListPage,
@@ -124,7 +125,7 @@ export function App({ apiBaseUrl }) {
 
   useEffect(() => {
     const githubId = profile?.user?.githubId;
-    if (!githubId || !profile.workspaceAccess?.platformLists || workspaceRoute.page === "lark-app") {
+    if (!githubId || !profile.workspaceAccess?.modules?.github || workspaceRoute.page === "lark-app") {
       setGithubMyOpenCount(undefined);
       return undefined;
     }
@@ -209,7 +210,7 @@ export function App({ apiBaseUrl }) {
   if (profile) {
     const WorkspacePage = WORKSPACE_PAGE_COMPONENTS[activeWorkspaceRoute.page];
     return <WorkspaceMetricsContext.Provider value={{ githubMyOpenCount }}>
-      <WorkspaceSearchProvider apiBaseUrl={apiBaseUrl} enabled={Boolean(profile.workspaceAccess?.platformLists) && activeWorkspaceRoute.page !== "lark-app"}>
+      <WorkspaceSearchProvider apiBaseUrl={apiBaseUrl} enabled={Boolean(profile.workspaceAccess?.modules?.github || profile.workspaceAccess?.modules?.ticket || profile.workspaceAccess?.modules?.meegle) && activeWorkspaceRoute.page !== "lark-app"}>
       {["lark-tickets", "lark-ticket-detail", "lark-app"].includes(activeWorkspaceRoute.page) && <WeKnoraWidget apiBaseUrl={apiBaseUrl} />}
       <WorkspacePageErrorBoundary key={activeWorkspaceRoute.hash}>
       <Suspense fallback={<SessionLoadingPage message="正在加载页面…" />}>

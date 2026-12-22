@@ -4,7 +4,7 @@ import { requesterProfileCurrentSchema, requesterProfileScopeSchema, type Reques
 import { DEFAULT_PLATFORM_SYNC_CONFIG_PATH, readPlatformSyncConfig } from "../../config/platform-sync-config.js";
 import { resolveLarkWebSessionIdentity } from "../lark-auth/lark-auth.service.js";
 import { WEB_SESSION_COOKIE_NAME } from "../lark-auth/lark-auth.controller.js";
-import { getWebWorkspaceAccess } from "../lark-auth/web-workspace-access.js";
+import { modulesFor } from "../lark-auth/web-workspace-access.js";
 
 const requestSchema = z.strictObject({ requesterId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$/), query: z.strictObject({}) });
 type SessionResult = Awaited<ReturnType<typeof resolveLarkWebSessionIdentity>>;
@@ -36,7 +36,7 @@ export function createWebRequesterProfileController(deps: {
   return async (input: { cookieHeader: string | undefined; requesterId: unknown; query: unknown }) => {
     const session = await ensureSession(cookie(input.cookieHeader));
     if (!session.ok) return failure(401, session.errorCode, session.errorMessage);
-    if (!getWebWorkspaceAccess(session.role).platformLists) return failure(403, "WORKSPACE_ACCESS_DENIED", "当前角色无权查看提问人画像。");
+    if (!modulesFor(session).ticket) return failure(403, "WORKSPACE_ACCESS_DENIED", "当前角色无权查看提问人画像。");
     const request = requestSchema.safeParse({ requesterId: input.requesterId, query: input.query });
     if (!request.success) return failure(400, "INVALID_REQUEST", "仅支持按 requester-id 查询当前画像。");
     let scope: RequesterProfileScope | undefined;

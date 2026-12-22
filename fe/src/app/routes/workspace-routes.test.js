@@ -56,14 +56,14 @@ test("resolves a Meegle Sprint detail deep link with its parent breadcrumb", () 
 });
 
 test("keeps sync and shortcut help as Integrations subpages", () => {
-  assert.deepEqual(INTEGRATIONS_SUBROUTES.map((route) => route.page), ["integrations", "sync", "shortcuts"]);
+  assert.deepEqual(INTEGRATIONS_SUBROUTES.map((route) => route.page), ["integrations", "sync", "workspace-roles", "shortcuts"]);
   assert.equal(WORKSPACE_NAVIGATION_ROUTES.some((route) => route.page === "sync"), false);
   assert.equal(WORKSPACE_NAVIGATION_ROUTES.some((route) => route.page === "shortcuts"), false);
 });
 
 test("limits workspace navigation to server-provided role permissions", () => {
-  const developerAccess = { platformLists: true, platformSync: false };
-  const devopsAccess = { platformLists: true, platformSync: true };
+  const developerAccess = { modules: { ticket: 1, github: 1, meegle: 1 } };
+  const devopsAccess = { modules: { ticket: 1, github: 1, meegle: 1, sync: 2 } };
   const restrictedAccess = { platformLists: false, platformSync: false };
 
   assert.deepEqual(getWorkspaceNavigationRoutes(developerAccess).map((route) => route.page), ["lark-tickets", "meegle-workitems", "meegle-sprints", "github-pull-requests"]);
@@ -84,4 +84,12 @@ test("keeps no more than five workspace breadcrumbs and truncates when returning
     appendWorkspaceBreadcrumb(trail, getWorkspaceRoute("#github-pull-requests")).map((item) => item.hash),
     ["#meegle-sprints", "#github-pull-requests"],
   );
+});
+
+test("routes accept only each module's grant, independent of legacy flags", () => {
+  const access = { modules: { ticket: 1, sync: 1 }, platformLists: true, platformSync: true };
+  assert.deepEqual(getWorkspaceNavigationRoutes(access).map(r => r.page), ["lark-tickets"]);
+  assert.equal(canAccessWorkspaceRoute(access, getWorkspaceRoute("#workspace-roles")), false);
+  assert.equal(canAccessWorkspaceRoute({ modules: { admin: 1 } }, getWorkspaceRoute("#workspace-roles")), true);
+  assert.equal(canAccessWorkspaceRoute(access, getWorkspaceRoute("#sync")), true);
 });

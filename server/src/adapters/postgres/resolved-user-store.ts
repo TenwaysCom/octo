@@ -1,3 +1,4 @@
+import { WorkspaceRoles } from "./workspace-roles.js";
 import { randomUUID } from "node:crypto";
 import type { Kysely, Selectable } from "kysely";
 import { getSharedDatabase } from "./database.js";
@@ -20,6 +21,7 @@ export interface ResolvedUserRecord {
 }
 
 export interface ResolvedUserStore {
+  workspacePolicy?: WorkspaceRoles["read"];
   getById(id: string): Promise<ResolvedUserRecord | undefined>;
   getByLarkId(larkId: string): Promise<ResolvedUserRecord | undefined>;
   getByLarkIdentity(larkTenantKey: string, larkId: string): Promise<ResolvedUserRecord | undefined>;
@@ -72,6 +74,10 @@ function toRecord(
 
 export class PostgresResolvedUserStore implements ResolvedUserStore {
   constructor(private readonly db?: Kysely<DatabaseSchema>) {}
+
+  workspacePolicy(tenant: string) {
+    return new WorkspaceRoles(this.db ?? getSharedDatabase()).read(tenant);
+  }
 
   private get database(): Kysely<DatabaseSchema> {
     return this.db ?? getSharedDatabase();
