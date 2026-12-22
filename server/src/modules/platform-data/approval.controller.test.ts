@@ -1,4 +1,5 @@
 import { testAccess } from "../lark-auth/workspace-fixtures.test-support.js";
+import type { ApprovalScope } from "../lark-auth/web-workspace-access.js";
 import express from "express";
 import { createServer, type Server } from "node:http";
 import { parseApprovalSnapshot } from "../../adapters/lark/approval-snapshot.js";
@@ -48,7 +49,7 @@ describe("approval web contract with isolated platform snapshots", () => {
   let base: string;
   let fixture: Awaited<ReturnType<typeof createTestPostgresDatabase>>;
   let config: ReturnType<typeof task>;
-  let grants: { fields: ("people" | "form" | "opinions" | "comments")[]; attachments: ("form" | "comment" | "timeline")[]; sources: string[] };
+  let grants: ApprovalScope & { sources: string[] };
   let store: PostgresLarkApprovalStore;
   let platform: PostgresPlatformSyncStore;
   const image = Buffer.from("89504e470d0a1a0a", "hex");
@@ -67,7 +68,7 @@ describe("approval web contract with isolated platform snapshots", () => {
     vi.stubEnv("LARK_BASE_WORKFLOW_CONFIG_PATH", "does-not-exist");
     fixture = await createTestPostgresDatabase();
     config = task();
-    grants = { fields: ["people","form","opinions","comments"], attachments: ["form","comment","timeline"], sources: ["lark-approval","lark-ticket","meegle-workitem"] };
+    grants = { fields: ["people","form","opinions","comments"], attachments: ["form","comment","timeline"], sources: ["lark-approval","lark-ticket","meegle-workitem"], aiAllowedFields: ["status","form.goal"] };
     const { db } = fixture;
     store = new PostgresLarkApprovalStore(db);
     platform = new PostgresPlatformSyncStore(db);
@@ -90,7 +91,7 @@ describe("approval web contract with isolated platform snapshots", () => {
             ticket: grants.sources.includes("lark-ticket") ? 1 : 0,
             meegle: grants.sources.includes("meegle-workitem") ? 1 : 0,
           }),
-          approvalScope: { fields: grants.fields, attachments: grants.attachments, aiAllowedFields: ["status","form.goal"] }, tenantKey: token === "wrong" ? "other" : "tenant",
+          approvalScope: { fields: grants.fields, attachments: grants.attachments, aiAllowedFields: grants.aiAllowedFields }, tenantKey: token === "wrong" ? "other" : "tenant",
           masterUserId: "user", baseUrl: "https://example.org", user: {} },
       task: async () => config, database: () => db, download,
     });
@@ -153,8 +154,10 @@ describe("approval web contract with isolated platform snapshots", () => {
   });
 
   it("exposes the submitted support link on form-authorized details only, independent of Ticket links", async () => {
-    const grant = config.readers[0];
-    grant.aiAllowedFields.push("supportLink", "form.supportLink");
+    const grant = grants;
+    const originalFields = grant.fields;
+    // Even malformed legacy AI keys must not expose support links in the projection.
+    Object.assign(grant, { aiAllowedFields: [...grant.aiAllowedFields, "supportLink", "form.supportLink"] });
     const detail = async () => (await (await get("/2")).json()).data;
     const visible = await detail();
     expect(visible).toMatchObject({ supportLink: topic, linkState: "unlinked", aiAllowedFields: ["status"] });
@@ -166,7 +169,7 @@ describe("approval web contract with isolated platform snapshots", () => {
     expect(JSON.stringify(hidden)).not.toContain("threadid");
     await store.upsert({ ...approval("2"), supportLink: null });
     expect((await detail()).revision).toBe(hidden.revision);
-    grant.fields = task().readers[0].fields;
+    grant.fields = originalFields;
     const blank = await detail();
     expect(blank.supportLink).toBeNull();
     expect(blank.revision).not.toBe(visible.revision);
