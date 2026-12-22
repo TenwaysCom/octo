@@ -19,7 +19,8 @@ describe("approval command and source validation", () => {
 
   it("defaults to preview, requires explicit operations and rejects incompatible combinations", () => {
     expect(approvalOptions([])).toEqual({ mode: "preview" });
-    expect(approvalOptions(["--mode", "apply", "--read-meegle"])).toEqual({ mode: "apply", "read-meegle": true });
+    expect(approvalOptions(["--mode", "preview", "--read-meegle"])).toEqual({ mode: "preview", "read-meegle": true });
+    expect(() => approvalOptions(["--mode", "apply"])).toThrow();
     expect(approvalOptions(["--mode", "full", "--to", "2026-01-01T00:00:00Z"]).mode).toBe("full");
     for (const args of [["--to", "2026-01-01T00:00:00Z"], ["--mode", "sync", "--read-meegle"],
       ["--mode", "sync", "--to", "2026-01-01"], ["--mode", "reset"], ["--apply"]]) {

@@ -2,9 +2,9 @@ import type { ApprovalLinkInput, ApprovalRef, MeegleRef, ObjectRef, TicketRef } 
 import { LARK_TICKET_DESCRIPTION_FIELD_CANDIDATES, LARK_TICKET_MESSAGE_LINK_FIELD_CANDIDATES } from "../../domain/lark-ticket-fields.js";
 import type { LarkBaseWorkflowConfig } from "../../modules/lark-base/lark-base-workflow-config.js";
 
-export type Evidence = "approval_number" | "ticket_meegle_link" | "support_topic" | "ticket_description_topic" | "meegle_record_link" | "meegle_topic";
+export type Evidence = "ticket_meegle_link" | "support_topic" | "ticket_description_topic" | "meegle_record_link" | "meegle_topic";
 export type Edge = { ticket: TicketRef; target: ApprovalRef | MeegleRef; evidence: Evidence; reason?: string };
-export type Ticket = { ref: TicketRef; serials: string[]; forward: unknown; fields?: Record<string, unknown>; sharedUrl?: string | null };
+export type Ticket = { ref: TicketRef; forward: unknown; fields?: Record<string, unknown>; sharedUrl?: string | null };
 export type WorkItem = { ref: MeegleRef; slug: string; fields?: Record<string, unknown> };
 
 export function key(ref: ObjectRef) {
@@ -35,11 +35,13 @@ function topic(url: URL): string[] {
   if (!["applink.larksuite.com", "applink.feishu.cn"].includes(url.hostname)
     || !/^\/client\/(?:thread|chat)\/open\/?$/.test(url.pathname)) return [];
   const params = new URLSearchParams([...url.searchParams].map(([name, value]) => [name.toLowerCase().replaceAll("_", ""), value]));
+  if (["chatid", "threadid", "openchatid", "openthreadid"].some(name => params.getAll(name).length > 1)) return [];
   const chat = params.get("chatid");
   const thread = params.get("threadid");
   const openChat = params.get("openchatid");
   const openThread = params.get("openthreadid");
   // Never infer an Open API identity from a client numeric ID.
+  if ((chat || thread) && (openChat || openThread)) return [];
   if (chat && thread) return [JSON.stringify(["client", chat, thread])];
   if (openChat && openThread) return [JSON.stringify(["open", openChat, openThread])];
   return [];
@@ -81,14 +83,10 @@ function recordIdentity(url: URL) {
   if (baseId && tableId && recordId) return key({ kind: "lark-ticket", baseId, tableId, recordId });
 }
 
-export function currentEvidence(approvals: ApprovalLinkInput[], tickets: Ticket[], workItems: WorkItem[], origin: string,
+export function forwardEvidence(tickets: Ticket[], workItems: WorkItem[], origin: string,
   workItemPaths: Set<string>) {
   const edges: Edge[] = [];
   const unresolved = new Set<string>();
-  const bySerial = new Map<string, ApprovalRef[]>();
-  for (const { ref, serialNumber } of approvals) {
-    if (serialNumber) bySerial.set(serialNumber, [...(bySerial.get(serialNumber) ?? []), ref]);
-  }
   const byPath = new Map<string, MeegleRef[]>();
   for (const { ref, slug } of workItems) {
     for (const type of new Set([slug, ref.workItemTypeKey])) {
@@ -97,11 +95,6 @@ export function currentEvidence(approvals: ApprovalLinkInput[], tickets: Ticket[
     }
   }
   for (const ticket of tickets) {
-    for (const serial of ticket.serials) {
-      const matches = bySerial.get(serial) ?? [];
-      for (const target of matches) edges.push({ ticket: ticket.ref, target, evidence: "approval_number",
-        ...(matches.length > 1 ? { reason: "ambiguous_approval_number" } : {}) });
-    }
     for (const url of links(ticket.forward)) {
       if (url.origin !== origin) continue;
       const path = url.pathname.replace(/\/$/, "");
@@ -114,16 +107,17 @@ export function currentEvidence(approvals: ApprovalLinkInput[], tickets: Ticket[
   return { edges, unresolved };
 }
 
-export function historicalEvidence(approvals: ApprovalLinkInput[], tickets: Ticket[], workItems: WorkItem[], workflow?: LarkBaseWorkflowConfig) {
+export function topicEvidence(approvals: ApprovalLinkInput[], tickets: Ticket[], workItems: WorkItem[],
+  historical: Set<string>, workflow?: LarkBaseWorkflowConfig) {
   const edges: Edge[] = [];
   const byTopic = new Map<string, Map<TicketRef, Evidence>>();
-  const designated = new Set(tickets.flatMap(ticket => ticket.serials));
+  if (!approvals.length) return edges;
   const records = new Map(tickets.map(ticket => [key(ticket.ref), ticket]));
   const shares = new Map<string, TicketRef[]>();
   for (const ticket of tickets) {
     const fields = ticket.fields ?? {};
     const direct = links(LARK_TICKET_MESSAGE_LINK_FIELD_CANDIDATES.map(name => fields[name])).flatMap(topic);
-    const topics = direct.length ? direct : links(LARK_TICKET_DESCRIPTION_FIELD_CANDIDATES.map(name => fields[name])).flatMap(topic);
+    const topics = direct.length || !historical.size ? direct : links(LARK_TICKET_DESCRIPTION_FIELD_CANDIDATES.map(name => fields[name])).flatMap(topic);
     for (const id of topics) {
       const matches = byTopic.get(id) ?? new Map();
       matches.set(ticket.ref, direct.length ? "support_topic" : "ticket_description_topic");
@@ -131,15 +125,21 @@ export function historicalEvidence(approvals: ApprovalLinkInput[], tickets: Tick
     }
     if (ticket.sharedUrl) shares.set(ticket.sharedUrl, [...(shares.get(ticket.sharedUrl) ?? []), ticket.ref]);
   }
+  // Each application is independent. Re-submissions may share the same Ticket.
+  // Count hidden Tickets when deciding uniqueness, then suppress them in the result.
   for (const approval of approvals) {
-    const matches = new Map(links(approval.supportLink).flatMap(topic).flatMap(id => [...(byTopic.get(id) ?? [])]));
+    const old = historical.has(key(approval.ref));
+    const matches = new Map<TicketRef, Evidence>();
+    for (const id of links(approval.supportLink).flatMap(topic)) {
+      for (const [ticket, evidence] of byTopic.get(id) ?? []) {
+        if (old || evidence === "support_topic") matches.set(ticket, evidence);
+      }
+    }
     for (const [ticket, evidence] of matches) {
-      const serial = approval.serialNumber;
-      const conflict = serial && designated.has(serial) && !records.get(key(ticket))?.serials.includes(serial);
-      const reason = matches.size > 1 ? "ambiguous_topic" : conflict ? "conflicting_approval_number" : undefined;
-      edges.push({ ticket, target: approval.ref, evidence, reason });
+      edges.push({ ticket, target: approval.ref, evidence, reason: matches.size > 1 ? "ambiguous_topic" : undefined });
     }
   }
+  if (!historical.size) return edges;
   for (const { ref, fields = {} } of workItems) {
     const names = reverseFields(workflow, ref.workItemTypeKey);
     const urls = links(mappedValues(fields, names.records));

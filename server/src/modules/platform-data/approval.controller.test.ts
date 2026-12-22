@@ -6,7 +6,6 @@ import { PostgresLarkApprovalEventStore } from "../../adapters/postgres/lark-app
 import { PostgresLarkApprovalStore } from "../../adapters/postgres/lark-approval-store.js";
 import { PostgresPlatformSyncCheckpointStore } from "../../adapters/postgres/platform-sync-checkpoint-store.js";
 import { PostgresPlatformSyncStore } from "../../adapters/postgres/platform-sync-store.js";
-import { backfillApprovalLinks } from "../../application/services/approval-links.js";
 import { createApprovalEventHealth } from "../../application/services/approval-event-health.js";
 import { approvalScopeKey } from "../../application/services/lark-approval-sync.service.js";
 import { larkApprovalTaskSchema } from "../../config/platform-sync-config.js";
@@ -20,6 +19,7 @@ const ticket = { kind: "lark-ticket", baseId: "base", tableId: "table", recordId
 const work = { kind: "meegle-workitem", projectKey: "project", workItemTypeKey: "story", workItemId: "1" };
 const startedAt = "2026-01-01T00:00:00.000Z";
 const topic = "https://applink.larksuite.com/client/thread/open?chatid=123&threadid=456";
+const secondTopic = topic.replace("456", "457");
 const source = { baseId: ticket.baseId, tableId: ticket.tableId };
 const task = () => larkApprovalTaskSchema.parse({
   ...scope, startAt: startedAt, tickets: source, meegle: [{ projectKey: work.projectKey, workItemTypeKeys: ["story"] }],
@@ -30,7 +30,7 @@ const task = () => larkApprovalTaskSchema.parse({
 const approval = (instanceCode: string): ApprovalSnapshot => ({
   ref: { ...scope, kind: "lark-approval", instanceCode }, serialNumber: "A" + instanceCode,
   requestType: instanceCode === "2" ? "configuration" : "feature", status: "PENDING", startedAt,
-  syncedAt: startedAt, updatedAt: startedAt, endedAt: null, title: "Request", sourceUrl: null, supportLink: topic,
+  syncedAt: startedAt, updatedAt: startedAt, endedAt: null, title: "Request", sourceUrl: null, supportLink: instanceCode === "1" ? topic : secondTopic,
   system: "ERP,BI", applicant: "applicant-1", requester: "staff", department: "dept", currentNodes: ["Review"],
   form: instanceCode === "2" ? { adjustment: "change" } : { goal: "Export" },
   raw: { secret: "sensitive" }, tasks: [{ taskId: "task", node: "Review", status: "PENDING", handler: "staff", startedAt, endedAt: null }],
@@ -73,7 +73,7 @@ describe("approval web contract with isolated platform snapshots", () => {
     await new PostgresPlatformSyncCheckpointStore(db).createIfMissing({
       platform: "lark", scopeKey: approvalScopeKey(scope), lastSuccessAt: now, watermarkUpdatedAt: now, watermarkTiebreaker: "",
     });
-    await addTicket(ticket.recordId, { "lark审批单号": "A1", "meegle链接": "https://project.larksuite.com/project/story/detail/1" });
+    await addTicket(ticket.recordId, { "Lark Message Link": topic, "lark审批单号": "A2", "meegle链接": "https://project.larksuite.com/project/story/detail/1" });
     await platform.upsertMeegleWorkitem({ ...work, workitem: { id: "1", key: "1", type: "story", name: "Item", status: "Open",
       fields: { "Lark Record Link": "" } } });
     const app = express();
@@ -148,7 +148,7 @@ describe("approval web contract with isolated platform snapshots", () => {
     grant.aiAllowedFields.push("supportLink", "form.supportLink");
     const detail = async () => (await (await get("/2")).json()).data;
     const visible = await detail();
-    expect(visible).toMatchObject({ supportLink: topic, linkState: "unlinked", aiAllowedFields: ["status"] });
+    expect(visible).toMatchObject({ supportLink: secondTopic, linkState: "unlinked", aiAllowedFields: ["status"] });
     expect(await (await get()).text()).not.toMatch(/supportLink|threadid/);
     expect(await (await related(ticket)).text()).not.toMatch(/supportLink|threadid/);
     grant.fields = ["people"];
@@ -192,11 +192,11 @@ describe("approval web contract with isolated platform snapshots", () => {
       approval_code: ref.approvalCode, instance_code: ref.instanceCode, serial_number: "A1", status: "PENDING",
       start_time: "1767225600000", form: "[]", task_list: [], timeline: [{ type: "PASS", create_time: "1767225601000" }],
     };
-    await store.upsert(parseApprovalSnapshot(ref, raw).snapshot);
+    await store.upsert({ ...parseApprovalSnapshot(ref, raw).snapshot, supportLink: topic });
     const before = (await (await get("/1")).json()).data;
-    await store.upsert(parseApprovalSnapshot(ref, {
+    await store.upsert({ ...parseApprovalSnapshot(ref, {
       ...raw, comment_list: [{ id: "private", comment: "private", create_time: "1767225900000" }],
-    }).snapshot);
+    }).snapshot, supportLink: topic });
     const flowTime = "2026-01-01T00:00:01.000Z";
     expect((await (await get("/1")).json()).data).toMatchObject({ updatedAt: flowTime, revision: before.revision, comments: [] });
     expect((await (await get("", { q: "A1" })).json()).data.items[0].updatedAt).toBe(flowTime);
@@ -248,10 +248,9 @@ describe("approval web contract with isolated platform snapshots", () => {
     }
     expect((await (await related(approval("2").ref)).json()).data).toMatchObject({ confirmed: [], candidates: [] });
     config.historyBefore = "2026-02-01T00:00:00Z";
-    expect((await (await get("", { linkState: "unlinked" })).json()).data.total).toBe(0);
-    expect((await (await get("/2")).json()).data.linkState).toBeNull();
-    for (const id of ["b", "c"]) await addTicket(id, { "Lark Message Link": topic });
-    await backfillApprovalLinks({ db: fixture.db, config, approvals: await store.list(scope), apply: true });
+    expect((await (await get("", { linkState: "unlinked" })).json()).data.total).toBe(1);
+    expect((await (await get("/2")).json()).data.linkState).toBe("unlinked");
+    for (const id of ["b", "c"]) await addTicket(id, { "Lark Message Link": secondTopic });
     expect((await (await related(approval("2").ref)).json()).data).toMatchObject({ confirmed: [], candidates: [
       { reason: "ambiguous_topic" }, { reason: "ambiguous_topic" },
     ] });
@@ -263,9 +262,31 @@ describe("approval web contract with isolated platform snapshots", () => {
     expect((await get()).status).toBe(503);
   });
 
+  it("recomputes the three directions on snapshots alone and does not let numbers break a tie", async () => {
+    const ref = approval("1").ref;
+    const query = async (from: unknown) => (await (await related(from)).json()).data;
+    const fields = { "Lark Message Link": topic + "&thread_position=3", "meegle链接": "https://project.larksuite.com/project/story/detail/1" };
+    await addTicket(ticket.recordId, fields);
+    await store.upsert({ ...approval("2"), supportLink: topic });
+    expect((await query(ref)).confirmed).toMatchObject([
+      { target: { ref: ticket }, paths: [{ historical: false, evidence: ["support_topic"] }] },
+      { target: { ref: work }, paths: [{ via: [ticket], evidence: ["support_topic", "ticket_meegle_link"] }] },
+    ]);
+    expect((await query(work)).confirmed).toHaveLength(3);
+    await addTicket("collision", { "Lark Message Link": topic, "lark审批单号": "A1" });
+    expect((await query(ref)).candidates).toHaveLength(2);
+    expect((await query(work)).confirmed).toEqual([expect.objectContaining({ target: expect.objectContaining({ ref: ticket }) })]);
+    expect((await (await get("", { linkState: "needs_review" })).json()).data.total).toBe(2);
+    await addTicket("collision", { "lark审批单号": "A1" });
+    expect((await query(ref)).confirmed).toHaveLength(2);
+    await store.upsert({ ...approval("1"), supportLink: null });
+    expect(await query(ref)).toMatchObject({ confirmed: [], candidates: [] });
+    expect((await (await get("/1")).json()).data).toMatchObject({ linkState: "unlinked", workItemCount: 0, ticketCount: 0 });
+  });
+
   it("reports a missing in-scope target only for the affected branch, without returning the missing ID", async () => {
     const path = "https://project.larksuite.com/project/story/detail/";
-    await addTicket(ticket.recordId, { "lark审批单号": "A1", "meegle链接": path + "1 " + path + "lost" });
+    await addTicket(ticket.recordId, { "Lark Message Link": topic, "lark审批单号": "A2", "meegle链接": path + "1 " + path + "lost" });
     const incomplete = { state: "partial", reason: "links_incomplete" };
     const branch = (await (await related(approval("1").ref)).json()).data;
     expect(branch.sync).toMatchObject(incomplete);
@@ -275,7 +296,7 @@ describe("approval web contract with isolated platform snapshots", () => {
     expect((await (await get()).json()).data.sync).toMatchObject(incomplete);
     expect((await (await get("/1")).json()).data.sync).toMatchObject(incomplete);
     expect((await (await get("", { q: "A2" })).json()).data.sync.state).toBe("ready");
-    await addTicket(ticket.recordId, { "lark审批单号": "A1", "meegle链接": path.replace("/project/", "/other/") + "lost" });
+    await addTicket(ticket.recordId, { "Lark Message Link": topic, "lark审批单号": "A2", "meegle链接": path.replace("/project/", "/other/") + "lost" });
     expect((await (await get()).json()).data.sync.state).toBe("ready");
   });
 
