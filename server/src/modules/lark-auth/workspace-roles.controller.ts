@@ -1,4 +1,4 @@
-import type { Express } from "express";
+import express, { type Express } from "express";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { getSharedDatabase } from "../../adapters/postgres/database.js";
@@ -9,10 +9,25 @@ import { aiKeys, effectiveAccess, policySchema } from "./web-workspace-access.js
 
 const update = z.object({ revision: z.number().int().positive(), policy: policySchema }).strict();
 
+const rolesPath = "/api/web/workspace-roles";
+
+// Parse the full role matrix before the default 100 KiB parser. Other routes retain their existing limits.
+export function registerWorkspaceRoleBody(app: Express) {
+  const parse = express.json({ limit: "1mb" });
+  app.put(rolesPath, (req, res, next) => {
+    parse(req, res, error => {
+      if (error?.type !== "entity.too.large") return next(error);
+      res.status(413).json({ ok: false, actionRunId: randomUUID(), error: {
+        layer: "server", module: "workspace-roles", stage: "workspace.roles.PUT", errorCode: "ROLE_POLICY_TOO_LARGE",
+      } });
+    });
+  });
+}
+
 export function registerWorkspaceRoles(app: Express, deps: {
   session?: typeof resolveLarkWebSessionIdentity; store?: WorkspaceRoles;
 } = {}) {
-  app.route("/api/web/workspace-roles").all(async (req, res) => {
+  app.route(rolesPath).all(async (req, res) => {
     res.set("Cache-Control", "private, no-store");
     const actionRunId = randomUUID();
     const fail = (status: number, errorCode: string) => res.status(status).json({ ok: false, actionRunId,

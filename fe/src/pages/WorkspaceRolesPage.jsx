@@ -18,6 +18,7 @@ const errors = {
   LAST_ADMIN_REQUIRED: "请保留至少一位有效管理员。",
   ADMIN_REQUIRED: "当前账号没有管理权限。",
   INVALID_ROLE_POLICY: "请检查角色名称、权限和用户分配，角色名称不可留空或重复。",
+  ROLE_POLICY_TOO_LARGE: "角色配置超出保存大小限制。请减少重复分配或联系管理员。",
   UNKNOWN_USER: "用户列表有变化，请重新加载。",
 };
 function assigned(policy, id) {
@@ -76,6 +77,7 @@ export default function WorkspaceRolesPage({ apiBaseUrl, profile, onLogout, isBu
     try {
       const response = await fetch(endpoint, { credentials: "include", method: "PUT",
         headers: { "Content-Type": "application/json" }, body: JSON.stringify({ revision: data.revision, policy: draft }) });
+      if (response.status === 413) throw new Error("ROLE_POLICY_TOO_LARGE");
       const body = await response.json();
       if (!response.ok || !body.ok) throw new Error(body.error?.errorCode);
       // A save can also change the current operator's navigation and management access.
