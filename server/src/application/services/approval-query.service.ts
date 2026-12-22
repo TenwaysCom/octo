@@ -31,18 +31,15 @@ function canDownload(reader: Reader, file: ApprovalAttachment) {
   return reader.attachments.includes(file.ownerType) && reader.fields.includes(required[file.ownerType]);
 }
 
-function stateOf(row: ApprovalSummary, links: Links, historyBefore?: string) {
-  if (!links.ticketsAvailable) return null;
-  const state = links.linkState(row.ref);
-  if (state === "unlinked" && !links.historyAvailable && historyBefore && Date.parse(row.startedAt) < Date.parse(historyBefore)) return null;
-  return state;
+function stateOf(row: ApprovalSummary, links: Links) {
+  return links.ticketsAvailable ? links.linkState(row.ref) : null;
 }
 
 function linkCoverage(sync: Sync, incomplete: boolean): Sync {
   return incomplete && sync.state !== "partial" ? { ...sync, state: "partial", reason: "links_incomplete" } : sync;
 }
 
-function summary(row: ApprovalSummary, reader: Reader, links: Links, historyBefore?: string) {
+function summary(row: ApprovalSummary, reader: Reader, links: Links) {
   const people = reader.fields.includes("people");
   const { confirmed } = links.related(row.ref);
   return {
@@ -54,20 +51,20 @@ function summary(row: ApprovalSummary, reader: Reader, links: Links, historyBefo
     requestType: row.requestType, system: row.system, applicant: people ? row.applicant : null,
     requester: people ? row.requester : null, department: people ? row.department : null,
     currentNodes: row.currentNodes, startedAt: row.startedAt, endedAt: row.endedAt,
-    linkState: stateOf(row, links, historyBefore),
+    linkState: stateOf(row, links),
     ticketCount: confirmed.filter(t => t.ref.kind === "lark-ticket").length,
     workItemCount: confirmed.filter(t => t.ref.kind === "meegle-workitem").length,
   };
 }
 
-function projectDetail(row: StoredApproval, reader: Reader, links: Links, historyBefore?: string) {
+function projectDetail(row: StoredApproval, reader: Reader, links: Links) {
   const fields = reader.fields;
   const people = fields.includes("people");
   const form = fields.includes("form") ? row.form : {};
   const allowed = new Set(["requestType", "system", "status", "startedAt", "endedAt",
     ...Object.keys(form).map(k => "form." + k)]);
   const data = {
-    ...summary(row, reader, links, historyBefore), form,
+    ...summary(row, reader, links), form,
     // Keep manual verification separate from the form keys eligible for AI.
     ...(fields.includes("form") ? { supportLink: row.supportLink ?? null } : {}),
     tasks: row.tasks.map(t => ({ ...t, handler: people ? t.handler : null })),
@@ -157,8 +154,8 @@ export function createApprovalQueryService(deps: {
       (!query.status || row.status === query.status) &&
       (!query.startedFrom || Date.parse(row.startedAt) >= Date.parse(query.startedFrom)) &&
       (!query.startedTo || Date.parse(row.startedAt) < Date.parse(query.startedTo)) &&
-      (!query.linkState || stateOf(row, links, task.historyBefore) === query.linkState));
-    const items = matches.slice(query.offset, query.offset + query.limit).map(row => summary(row, reader, links, task.historyBefore));
+      (!query.linkState || stateOf(row, links) === query.linkState));
+    const items = matches.slice(query.offset, query.offset + query.limit).map(row => summary(row, reader, links));
     return { items, total: matches.length, hasMore: query.offset + items.length < matches.length,
       sync: linkCoverage(sync, matches.some(row => links.hasUnresolvedLink(row.ref))) };
   }
@@ -169,7 +166,7 @@ export function createApprovalQueryService(deps: {
     if (!available) unavailable();
     const row = await store.get(ref, task.startAt);
     if (!row) return partial ? unavailable() : missing();
-    return { ...projectDetail(row, reader, links, task.historyBefore),
+    return { ...projectDetail(row, reader, links),
       sync: linkCoverage({ ...sync, lastSuccessAt: row.syncedAt }, links.hasUnresolvedLink(ref)) };
   }
 
@@ -199,7 +196,7 @@ export function createApprovalQueryService(deps: {
     const lookup = (target: ObjectRef) => {
       if (target.kind !== "lark-approval") return links.summary(target);
       const row = byCode.get(target.instanceCode);
-      return row && summary(row, reader, links, task.historyBefore);
+      return row && summary(row, reader, links);
     };
     if (!lookup(ref)) return ref.kind === "lark-approval" && partial ? unavailable() : missing();
     const { confirmed, candidates } = links.related(ref);
