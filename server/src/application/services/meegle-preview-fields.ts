@@ -8,6 +8,7 @@ import { resolveMeegleStoryFieldKey } from "./meegle-story-field-config.js";
 // Source ticket link populated by lark-base-workflow. Keep custom keys at this mapping boundary.
 const sourceTicket = "field_e8ad0a";
 const story = resolveMeegleStoryFieldKey("storySummary");
+const storyPrd = resolveMeegleStoryFieldKey("prd");
 const tech = resolveMeegleStoryFieldKey("techSummary");
 const techTask = "66700acbf297a8f821b4b860";
 
@@ -77,7 +78,7 @@ function indexFields(type: string, raw: Record<string, unknown>, metadata: Recor
     }
     values.set(key, value);
     if (semantic === "description") documents.push({ source: semantic, value });
-    if (type === "story" && (semantic === "storySummary" || semantic === "prd")) documents.push({ source: "prd", value });
+    if (type === "story" && (key === storyPrd || semantic === "prd")) documents.push({ source: "prd", value });
     if (semantic === "links" || semantic === "prd") links.push(richText(value));
     else if (semantic) values.set(semantic, value);
   };
