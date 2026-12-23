@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { ZodError } from "zod";
 import { PlatformDataService, type PlatformDataKind } from "../../application/services/platform-data.service.js";
+import { DocumentAccessError } from "../../application/services/meegle-document-links.js";
 import {
   MeeglePullRequestLinkError,
   MeeglePullRequestLinkService,
@@ -242,11 +243,12 @@ export function createWebMeegleDocumentLinksController(deps: {
     const query = meegleDocumentQuerySchema.safeParse(input.query);
     if (!query.success) return failure(400, "server.validation", "INVALID_REQUEST", "无效的工作项参数。");
     try {
-      const result = await deps.service.getMeegleDocumentLinks(query.data, session.masterUserId);
+      const result = await deps.service.getMeegleDocumentLinks(query.data, session.masterUserId, actionRunId);
       if (!result) return failure(404, "server.lookup", "MEEGLE_WORKITEM_NOT_FOUND", "工作项不可用。");
       const data = meegleDocumentResponseSchema.parse(result);
       return { statusCode: 200, body: { ok: true as const, actionRunId, data } };
-    } catch {
+    } catch (error) {
+      if (error instanceof DocumentAccessError) return failure(403, "server.auth", error.code, "无法确认 Meegle 读取授权。");
       return failure(502, "server.workflow", "MEEGLE_DOCUMENT_LINKS_FAILED", "无法读取关联文档。");
     }
   };

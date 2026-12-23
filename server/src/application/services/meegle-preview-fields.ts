@@ -56,7 +56,7 @@ export function previewText(value: unknown): string {
     }).trim();
 }
 
-function indexFields(raw: Record<string, unknown>, metadata: Record<string, unknown>[]) {
+function indexFields(type: string, raw: Record<string, unknown>, metadata: Record<string, unknown>[]) {
   const values = new Map<string, unknown>();
   const links: string[] = [];
   const documents: { source: "description" | "prd"; value: unknown }[] = [];
@@ -77,10 +77,12 @@ function indexFields(raw: Record<string, unknown>, metadata: Record<string, unkn
     }
     values.set(key, value);
     if (semantic === "description" || semantic === "prd") documents.push({ source: semantic, value });
+    if (type === "story" && semantic === "storySummary") documents.push({ source: "prd", value });
     if (semantic === "links" || semantic === "prd") links.push(richText(value));
     else if (semantic) values.set(semantic, value);
   };
-  const labels = new Map(metadata.map((field) => [field.field_key ?? field.key, field]));
+  const labels = new Map(metadata.filter(field => field && (!field.work_item_type_key || field.work_item_type_key === type))
+    .map(field => [field.field_key ?? field.key, field]));
   function visit(container: unknown, depth = 0): void {
     if (depth > 3) return;
     if (Array.isArray(container)) {
@@ -104,15 +106,11 @@ function indexFields(raw: Record<string, unknown>, metadata: Record<string, unkn
 }
 
 export function documentFields(item: MeegleWorkitem, metadata: Record<string, unknown>[]) {
-  return indexFields(item.fields, metadata.filter(field =>
-    field && (!field.work_item_type_key || field.work_item_type_key === item.type),
-  )).documents;
+  return indexFields(item.type, item.fields, metadata).documents;
 }
 
 export function projectMeegleFields(type: string, payload?: MeegleWorkitem, metadata: Record<string, unknown>[] = []) {
-  const { values, links, options } = indexFields(payload?.fields ?? {}, metadata.filter(
-    (field) => field && (!field.work_item_type_key || field.work_item_type_key === type),
-  ));
+  const { values, links, options } = indexFields(type, payload?.fields ?? {}, metadata);
   const systemLabels = previewSystemLabels(type, values, options);
   const regions = [...new Set(systemLabels.flatMap((label) => {
     const normalized = label.toLowerCase().replace(/欧盟/g, " eu ").replace(/英国/g, " uk ").replace(/美国/g, " us ");

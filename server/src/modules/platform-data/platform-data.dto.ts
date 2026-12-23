@@ -207,6 +207,7 @@ export const meegleDocumentResponseSchema = z.union([
   meegleWorkitemRefSchema.extend({
     mode: z.literal("scan"),
     partial: z.boolean(),
+    truncated: z.literal(true).optional(),
     links: z.array(z.object({
       url: z.string().url().max(4096), label: z.string().max(160),
       sources: z.array(z.enum(["description", "prd", "comment"])).min(1).max(3),

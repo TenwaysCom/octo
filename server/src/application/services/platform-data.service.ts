@@ -137,10 +137,10 @@ export class PlatformDataService {
     };
   }
 
-  async getMeegleDocumentLinks(query: MeegleWorkitemSyncRef & { mode: "access" | "scan" }, masterUserId: string) {
+  async getMeegleDocumentLinks(query: MeegleWorkitemSyncRef & { mode: "access" | "scan" }, masterUserId: string, actionRunId: string) {
     const { mode, ...ref } = query;
     if (isMeegleSprintType(ref.workItemTypeKey) || !await this.syncStore.hasMeegleWorkitem(ref)) return;
-    return readDocumentLinks(ref, mode, masterUserId, this.meeglePreviewDeps);
+    return readDocumentLinks(ref, mode, masterUserId, actionRunId, this.meeglePreviewDeps);
   }
 
   async getMeegleWorkitemPreview(query: MeeglePreviewQuery, masterUserId: string, actionRunId: string) {

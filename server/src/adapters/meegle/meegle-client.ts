@@ -595,6 +595,16 @@ export function parseWorkitem(data: Record<string, unknown>): MeegleWorkitem {
   return { id, key, name, type, status, assignee, priority, createdAt, updatedAt, fields };
 }
 
+function commentSource(data: Record<string, unknown>) {
+  return {
+    id: data.id == null ? undefined : String(data.id),
+    workItemId: data.work_item_id == null ? undefined : String(data.work_item_id),
+    workItemTypeKey: data.work_item_type_key == null ? undefined : String(data.work_item_type_key),
+    content: data.content ?? data.body ?? data.comment_content,
+    richText: data.doc_rich_text ?? data.rich_text,
+  };
+}
+
 function parseComment(data: Record<string, unknown>): MeegleComment {
   const authorData = data.author ?? data.creator;
   let author = "";
@@ -608,7 +618,7 @@ function parseComment(data: Record<string, unknown>): MeegleComment {
 
   return {
     id: String(data.id || ""),
-    content: richText(data.content ?? data.body ?? data.comment_content),
+    content: richText(commentSource(data).content),
     author,
     created_at,
   };
@@ -1585,12 +1595,17 @@ export class MeegleClient {
   }
 
   async getCommentPage(projectKey: string, workitemType: string, workitemId: string) {
-    const { items, hasMore } = await this.getCommentSourcePage(projectKey, workitemType, workitemId);
+    const { items, hasMore } = await this.commentPage(projectKey, workitemType, workitemId);
     return { items: items.map(parseComment), hasMore };
   }
 
   /** Read before converting rich text to preview text. Raw rows stay inside the server. */
-  async getCommentSourcePage(projectKey: string, workitemType: string, workitemId: string, pageNum?: number) {
+  async getCommentSourcePage(projectKey: string, workitemType: string, workitemId: string, pageNum: number) {
+    const { items, hasMore } = await this.commentPage(projectKey, workitemType, workitemId, pageNum);
+    return { items: items.map(commentSource), hasMore };
+  }
+
+  private async commentPage(projectKey: string, workitemType: string, workitemId: string, pageNum?: number) {
     const req: ApiReq = {
       httpMethod: "GET",
       apiPath: API_PATH_COMMENT_LIST,
@@ -1606,7 +1621,7 @@ export class MeegleClient {
     const items = checkedItems(data, ["items", "comments", "list"]);
     const page = asRecordValue(data.data) ?? data;
     const pagination = asRecordValue(page.pagination) ?? asRecordValue(data.pagination) ?? page;
-    const size = Number(pagination.page_size) || items.length;
+    const size = Number(pagination.page_size) || (pageNum ? 50 : items.length);
     const offset = ((pageNum ?? 1) - 1) * size;
     const hasMore = pagination.has_more === true || Number(pagination.total) > offset + items.length;
     return { items, hasMore };

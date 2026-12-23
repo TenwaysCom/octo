@@ -1,6 +1,8 @@
 import type { MeegleWorkitemSyncRef } from "../../adapters/postgres/platform-sync-store.js";
 import { redactSupportText } from "../../domain/support-ticket-analysis.js";
 import { getErrorStatusCode } from "../action-error-envelope.js";
+import { richText } from "../../adapters/meegle/meegle-rich-text.js";
+import { logger } from "../../logger.js";
 import { documentFields } from "./meegle-preview-fields.js";
 import { clientFor, type MeeglePreviewDeps } from "./meegle-preview.service.js";
 
@@ -29,6 +31,7 @@ function safeUrl(text: string) {
 class DocumentLinks {
   readonly links = new Map<string, Link>();
   partial = false;
+  truncated = false;
 
   private add(source: Source, raw: string, title?: unknown) {
     const url = safeUrl(raw);
@@ -40,7 +43,7 @@ class DocumentLinks {
       if (!found.sources.includes(source)) found.sources.push(source);
       found.label ||= label;
     } else if (this.links.size < 50) this.links.set(url, { url, label, sources: [source] });
-    else this.partial = true;
+    else this.truncated = true;
   }
 
   collect(source: Source, value: unknown, depth = 0): void {
@@ -53,6 +56,9 @@ class DocumentLinks {
         try { const json = JSON.parse(value); visit(json); return; } catch { /* Markdown or plain text */ }
       }
       const prose = value
+        .replace(/<(https?:\/\/[^\s<>]+)>/gi, (_all, href) => {
+          this.add(source, href); return " ";
+        })
         .replace(/<a\b[^>]*?\bhref\s*=\s*(["'])(.*?)\1[^>]*>([\s\S]*?)<\/a>/gi, (_all, _q, href, label) => {
           this.add(source, href, label); return " ";
         })
@@ -73,24 +79,40 @@ class DocumentLinks {
     const marks = Array.isArray(node.marks) ? node.marks.map(record) : [];
     const target = node.href ?? node.link ?? node.url ?? record(node.attrs)?.href ?? record(node.attributes)?.link
       ?? marks.map(mark => record(mark?.attrs)?.href).find(Boolean);
-    if (typeof target === "string") this.add(source, target, node.text ?? node.title ?? node.name ?? node.insert);
+    if (typeof target === "string") this.add(source, target, node.text ?? node.title ?? node.name ?? node.insert ?? richText(node.content ?? node.children));
     else if (target) visit(target);
     for (const key of ["content", "children", "value", "doc", "doc_html", "doc_text", "ops", "elements", "rich_text", "doc_rich_text"]) visit(node[key]);
     if (!target) { visit(node.text); visit(node.insert); }
   }
 }
 
-export async function readDocumentLinks(ref: MeegleWorkitemSyncRef, mode: "scan" | "access", user: string, deps: MeeglePreviewDeps) {
-  const client = await (deps.clientFor ?? clientFor)(user).catch(() => undefined);
-  if (!client) return;
-  if (mode === "access") return { ...ref, mode };
+export class DocumentAccessError extends Error {
+  constructor(readonly code: "MEEGLE_BINDING_REQUIRED" | "MEEGLE_AUTH_EXPIRED" | "MEEGLE_ACCESS_DENIED" | "MEEGLE_ACCESS_UNCONFIRMED") {
+    super(code);
+  }
+}
+
+export async function readDocumentLinks(ref: MeegleWorkitemSyncRef, mode: "scan" | "access", user: string, actionRunId: string, deps: MeeglePreviewDeps) {
   const { projectKey, workItemTypeKey, workItemId } = ref;
   const links = new DocumentLinks();
+  const reportPartial = (stage: string, error: unknown) => {
+    const status = getErrorStatusCode(error);
+    if (status === 401) throw new DocumentAccessError("MEEGLE_AUTH_EXPIRED");
+    if (status === 403) throw new DocumentAccessError("MEEGLE_ACCESS_DENIED");
+    if (status === 400) throw new DocumentAccessError("MEEGLE_ACCESS_UNCONFIRMED");
+    if (status === 404) throw error;
+    logger.warn({ actionRunId, layer: "adapter", module: "meegle-document-links", stage,
+      errorCode: "MEEGLE_DOCUMENT_SOURCE_UNAVAILABLE", status }, "Incomplete Meegle document scan");
+    links.partial = true;
+  };
   try {
+    const client = await (deps.clientFor ?? clientFor)(user);
+    if (!client) throw new DocumentAccessError("MEEGLE_BINDING_REQUIRED");
+    if (mode === "access") return { ...ref, mode };
     const items = await client.getWorkitemDetails(projectKey, workItemTypeKey, [workItemId]);
     const item = items.find(row => row.id === workItemId && row.type === workItemTypeKey);
     if (!item) return;
-    const metadata = await client.getFields(projectKey).catch(() => { links.partial = true; return []; });
+    const metadata = await client.getFields(projectKey).catch(error => { reportPartial("adapter.fields", error); return []; });
     for (const field of documentFields(item, metadata)) links.collect(field.source, field.value);
     // Avoid unbounded requests on a repeated page or an inconsistent total.
     const seen = new Set<string>();
@@ -98,25 +120,27 @@ export async function readDocumentLinks(ref: MeegleWorkitemSyncRef, mode: "scan"
       const result = await client.getCommentSourcePage(projectKey, workItemTypeKey, workItemId, page);
       let added = false;
       for (const comment of result.items) {
-        if ((comment.work_item_id != null && String(comment.work_item_id) !== workItemId)
-          || (comment.work_item_type_key != null && comment.work_item_type_key !== workItemTypeKey)) {
+        if ((comment.workItemId != null && comment.workItemId !== workItemId)
+          || (comment.workItemTypeKey != null && comment.workItemTypeKey !== workItemTypeKey)) {
           links.partial = true;
           continue;
         }
-        if (comment.id != null && seen.has(String(comment.id))) continue;
-        if (comment.id != null) seen.add(String(comment.id));
+        if (comment.id != null && seen.has(comment.id)) continue;
+        if (comment.id != null) seen.add(comment.id);
         added = true;
-        links.collect("comment", comment.doc_rich_text ?? comment.rich_text);
-        links.collect("comment", comment.content ?? comment.body ?? comment.comment_content);
+        links.collect("comment", comment.richText);
+        links.collect("comment", comment.content);
       }
       if (!result.hasMore) break;
-      if (!added || page === 20 || links.links.size >= 50) { links.partial = true; break; }
+      if (!added) { links.partial = true; break; }
+      if (page === 20 || links.links.size >= 50) { links.truncated = true; break; }
     }
   } catch (error) {
-    const status = getErrorStatusCode(error);
-    if (status === 400 || status === 401 || status === 403 || status === 404) return;
+    if (error instanceof DocumentAccessError) throw error;
+    if (getErrorStatusCode(error) === 404) return;
+    reportPartial("adapter.scan", error);
     if (!links.links.size) throw error;
-    links.partial = true;
   }
-  return { ...ref, mode, links: [...links.links.values()], partial: links.partial };
+  return { ...ref, mode, links: [...links.links.values()], partial: links.partial || links.truncated,
+    ...(links.truncated && !links.partial ? { truncated: true as const } : {}) };
 }

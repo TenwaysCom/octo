@@ -42,7 +42,43 @@ describe("Meegle document links", () => {
     expect(client.getWorkitemDetails).not.toHaveBeenCalled();
     expect(client.getCommentSourcePage).not.toHaveBeenCalled();
     clientFor.mockResolvedValueOnce(undefined);
-    expect((await controller(input)).statusCode).toBe(404);
+    expect(await controller(input)).toMatchObject({ statusCode: 403, body: { error: { errorCode: "MEEGLE_BINDING_REQUIRED" } } });
+    clientFor.mockRejectedValueOnce(new Error("private store failure"));
+    const unavailable = await controller(input);
+    expect(unavailable.statusCode).toBe(502);
+    expect(JSON.stringify(unavailable)).not.toContain("private store failure");
+  });
+
+  it("reads Story PRD from the configured summary and handles nested titles and autolinks", async () => {
+    const { client, controller } = setup();
+    client.getWorkitemDetails.mockResolvedValueOnce([{ id: "123", type: "story", fields: {
+      field_e67b43: { attrs: { href: doc }, content: [{ text: "Design" }] },
+      description: "<https://docs.invalid/spec>",
+    } }]);
+    expect((await controller(input)).body).toMatchObject({ data: { links: [
+      { url: doc, label: "Design", sources: ["prd"] },
+      { url: "https://docs.invalid/spec", label: "", sources: ["description"] },
+    ] } });
+  });
+
+  it("distinguishes a bounded result from an interrupted scan", async () => {
+    const { client, controller } = setup();
+    client.getWorkitemDetails.mockResolvedValueOnce([{ id: "123", type: "story", fields: {
+      description: Array.from({ length: 51 }, (_, i) => "https://docs.invalid/" + i),
+    } }]);
+    const { body } = await controller(input);
+    expect(body).toMatchObject({ data: { partial: true, truncated: true } });
+    if (body.ok && body.data.mode === "scan") expect(body.data.links).toHaveLength(50);
+  });
+
+  it("denies expired and revoked credentials even after a field has produced links", async () => {
+    const { client, controller } = setup();
+    client.getWorkitemDetails.mockResolvedValue([{ id: "123", type: "story", fields: { description: doc } }]);
+    client.getFields.mockRejectedValueOnce({ statusCode: 401 });
+    expect(await controller(input)).toMatchObject({ statusCode: 403, body: { error: {
+      errorCode: "MEEGLE_AUTH_EXPIRED", actionRunId: expect.any(String),
+    } } });
+    expect(client.getCommentSourcePage).not.toHaveBeenCalled();
   });
 
   it("reads raw PRD, HTML, Markdown, editor marks, delta links and late comments without returning prose", async () => {
@@ -58,7 +94,7 @@ describe("Meegle document links", () => {
     client.getCommentSourcePage.mockResolvedValueOnce({
       items: Array.from({ length: 15 }, (_, i) => ({ id: i, content: "A".repeat(1400) + " [Intro](" + doc + ")" })), hasMore: true,
     }).mockResolvedValueOnce({ items: [
-      { id: 20, doc_rich_text: { doc_html: '<a href="https://docs.invalid/c">Decision</a>' } },
+      { id: "20", richText: { doc_html: '<a href="https://docs.invalid/c">Decision</a>' } },
       { id: 21, content: "PRIVATE BODY https://docs.invalid/d https://secret.invalid/?token=hidden https://u:p@secret.invalid" },
       { id: 22, content: { type: "attachment", url: "https://secret.invalid" } },
       { id: 23, content: "https://applink.larksuite.com/client/thread/open?id=1 https://secret.invalid/#/doc?signature=hidden" },
@@ -79,7 +115,7 @@ describe("Meegle document links", () => {
     client.getWorkitemDetails.mockResolvedValue([{ id: "123", type: "story", fields: { field_custom: { link: doc } } }]);
     client.getCommentSourcePage.mockRejectedValueOnce(new Error("offline")).mockRejectedValueOnce({ statusCode: 403 });
     expect((await controller(input)).body).toMatchObject({ data: { partial: true, links: [{ url: doc, label: "", sources: ["prd"] }] } });
-    expect((await controller(input)).statusCode).toBe(404);
+    expect(await controller(input)).toMatchObject({ statusCode: 403, body: { error: { errorCode: "MEEGLE_ACCESS_DENIED" } } });
     client.getWorkitemDetails.mockResolvedValueOnce([]);
     expect((await controller(input)).statusCode).toBe(404);
   });
@@ -88,7 +124,9 @@ describe("Meegle document links", () => {
     const fetch = vi.fn().mockResolvedValue(Response.json({ data: [{ id: "a", doc_rich_text: { doc_text: doc } }],
       pagination: { page_num: 2, page_size: 50, total: 51 } }));
     const client = new MeegleClient({ userToken: "token", userKey: "user" }, { fetch, requestLimiter: { wait: vi.fn() } });
-    expect(await client.getCommentSourcePage("demo", "story", "123", 2)).toMatchObject({ items: [{ id: "a" }], hasMore: false });
+    expect(await client.getCommentSourcePage("demo", "story", "123", 2)).toMatchObject({
+      items: [{ id: "a", richText: { doc_text: doc } }], hasMore: false,
+    });
     const url = new URL(String(fetch.mock.calls[0][0]));
     expect(url.searchParams.get("page_num")).toBe("2");
     expect(url.searchParams.get("page_size")).toBe("50");
