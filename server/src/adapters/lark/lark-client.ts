@@ -272,6 +272,19 @@ export interface BatchGetRecordsResult {
   absent_record_ids: string[];
 }
 
+/**
+ * Local-development override: point the Lark OpenAPI at a stand-in server.
+ * Ignored in production so a stray variable cannot redirect real traffic.
+ */
+function resolveLarkDomain(baseUrl: string): lark.Domain {
+  const override = process.env.LARK_OPENAPI_DOMAIN_OVERRIDE;
+  if (override && process.env.NODE_ENV !== "production") {
+    // The SDK only concatenates the domain with request paths, so a plain URL works.
+    return override as unknown as lark.Domain;
+  }
+  return baseUrl.includes("feishu") ? lark.Domain.Feishu : lark.Domain.Lark;
+}
+
 // ==================== LarkClient Class ====================
 
 export class LarkClient {
@@ -291,7 +304,7 @@ export class LarkClient {
       appId: options.appId ?? "dummy",
       appSecret: options.appSecret ?? "dummy",
       appType: lark.AppType.SelfBuild,
-      domain: this.baseUrl.includes("feishu") ? lark.Domain.Feishu : lark.Domain.Lark,
+      domain: resolveLarkDomain(this.baseUrl),
       httpInstance: larkHttpInstance,
       // SDK Axios errors can include the raw Authorization header. All request
       // diagnostics are emitted by this adapter using safe summaries below.

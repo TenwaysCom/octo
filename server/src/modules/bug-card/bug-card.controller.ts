@@ -1,0 +1,242 @@
+import type { Express } from "express";
+import { z, ZodError } from "zod";
+import { PostgresBugCardStore } from "../../adapters/postgres/bug-card-store.js";
+import { createDevDescriptionSync, type DevDescriptionSyncResult } from "../../application/services/bug-card-meegle.service.js";
+import {
+  assertNoSensitiveContent,
+  BugCardError,
+  bugCardListQuerySchema,
+  bugCardMeegleQuerySchema,
+  bugCardTicketQuerySchema,
+  createBugCardReviewSchema,
+  hashBugCardContent,
+  parseBugCardContent,
+  saveBugCardSchema,
+} from "../../domain/bug-card.js";
+import { resolveLarkWebSessionIdentity } from "../lark-auth/lark-auth.service.js";
+import { WEB_SESSION_COOKIE_NAME } from "../lark-auth/lark-auth.controller.js";
+import { modulesFor, type Modules } from "../lark-auth/web-workspace-access.js";
+
+type WebIdentity = Awaited<ReturnType<typeof resolveLarkWebSessionIdentity>>;
+type BugCardStore = Pick<PostgresBugCardStore, "getByTicket" | "findTicketIssueType" | "getByMeegleWorkitem" | "getRevision" | "save" | "addReview" | "list">;
+
+type Access = "read" | "write" | "review";
+
+/**
+ * Creating follows Lark Ticket and reviewing follows Meegle (decision log C44): saving a card needs the same grant as any
+ * other ticket edit; whoever sees Meegle may review. Either module may read, because the card is also written to Meegle.
+ */
+const allows: Record<Access, (modules: Modules) => boolean> = {
+  read: (modules) => modules.ticket >= 1 || modules.meegle >= 1,
+  write: (modules) => modules.ticket === 2,
+  review: (modules) => modules.meegle >= 1,
+};
+const denied: Record<Access, string> = {
+  read: "当前角色无权查看 Bug 卡片。", write: "当前角色无权修改 Bug 卡片。", review: "当前角色无权评价 Bug 卡片。",
+};
+
+interface ControllerResult {
+  statusCode: number;
+  body: unknown;
+}
+
+const MODULE = "bug-card";
+const revisionParamSchema = z.coerce.number().int().min(1);
+
+function readCookie(cookieHeader: string | undefined, name: string): string | undefined {
+  const prefix = `${name}=`;
+  const value = cookieHeader?.split(";").map((part) => part.trim()).find((part) => part.startsWith(prefix));
+  if (!value) return undefined;
+  try { return decodeURIComponent(value.slice(prefix.length)); } catch { return undefined; }
+}
+
+function readActionRunId(input: unknown): { actionRunId?: string } {
+  const parsed = z.object({ actionRunId: z.string().trim().min(1).max(128) }).safeParse(input);
+  return parsed.success ? { actionRunId: parsed.data.actionRunId } : {};
+}
+
+function failure(statusCode: number, stage: string, errorCode: string, errorMessage: string, extra: Record<string, unknown> = {}): ControllerResult {
+  return { statusCode, body: { ok: false as const, error: { layer: "server", module: MODULE, stage, errorCode, errorMessage, ...extra } } };
+}
+
+function errorResult(error: unknown, stage: string, input?: unknown): ControllerResult {
+  const diagnostics = readActionRunId(input);
+  if (error instanceof ZodError) return failure(400, stage, "INVALID_REQUEST", error.message, diagnostics);
+  if (error instanceof BugCardError) {
+    return failure(error.statusCode, stage, error.code, error.message, { ...diagnostics, ...(error.details ? { details: error.details } : {}) });
+  }
+  return failure(500, stage, "BUG_CARD_REQUEST_FAILED", "Bug 卡片暂时无法处理，请稍后重试。", diagnostics);
+}
+
+export function createBugCardController(deps: {
+  store?: BugCardStore;
+  resolveSession?: (sessionToken: string | undefined) => Promise<WebIdentity>;
+  now?: () => string;
+  /** Writes the card into the Meegle Dev Description; never throws (see bug-card-meegle.service). */
+  syncDevDescription?: (input: { ticket: { baseId: string; tableId: string; recordId: string }; masterUserId: string; force?: boolean }) => Promise<DevDescriptionSyncResult>;
+} = {}) {
+  const syncDevDescription = deps.syncDevDescription ?? ((input) => createDevDescriptionSync().syncTicket(input));
+  const getStore = () => deps.store ?? new PostgresBugCardStore();
+  const resolveSession = deps.resolveSession ?? resolveLarkWebSessionIdentity;
+  const now = deps.now ?? (() => new Date().toISOString());
+
+  const authorize = async (cookieHeader: string | undefined, access: Access, stage: string, input?: unknown) => {
+    const session = await resolveSession(readCookie(cookieHeader, WEB_SESSION_COOKIE_NAME));
+    if (!session.ok) return { ok: false as const, response: failure(401, stage, session.errorCode, session.errorMessage, readActionRunId(input)) };
+    const modules = modulesFor(session);
+    if (!allows[access](modules)) return { ok: false as const, response: failure(403, stage, "WORKSPACE_ACCESS_DENIED", denied[access], readActionRunId(input)) };
+    // Role names are only recorded with a review for later reading; they decide nothing.
+    return { ok: true as const, modules, role: session.workspaceAccess?.roles.join(", ").slice(0, 200) || undefined, actor: { id: session.masterUserId, name: session.user.larkName || "未命名用户" } };
+  };
+
+  const withViewer = <T extends { card: { createdByUserId: string } }>(detail: T, auth: { actor: { id: string }; modules: Modules }) => {
+    const isCreator = detail.card.createdByUserId === auth.actor.id;
+    return { ...detail, viewer: { isCreator, canReview: !isCreator && allows.review(auth.modules) } };
+  };
+
+  return {
+    async loadCard(input: { cookieHeader: string | undefined; recordId: string; query: unknown }): Promise<ControllerResult> {
+      const stage = "server.bug-card.load";
+      const auth = await authorize(input.cookieHeader, "read", stage);
+      if (!auth.ok) return auth.response;
+      try {
+        const query = bugCardTicketQuerySchema.parse(input.query);
+        const store = getStore();
+        const ticket = { ...query, recordId: input.recordId };
+        const detail = await store.getByTicket(ticket);
+        // The workbench decides who may create a card from the Issue type; null means Octo does not know it.
+        const ticketIssueType = (await store.findTicketIssueType(ticket).catch(() => undefined)) ?? null;
+        if (!detail) return { statusCode: 200, body: { ok: true as const, data: { card: null, ticketIssueType } } };
+        return { statusCode: 200, body: { ok: true as const, data: { ...withViewer(detail, auth), ticketIssueType } } };
+      } catch (error) {
+        return errorResult(error, stage);
+      }
+    },
+
+    /** The card linked to a Meegle workitem, for the "Bug 卡片" block in the workbench's Meegle detail. */
+    async loadCardByMeegle(input: { cookieHeader: string | undefined; query: unknown }): Promise<ControllerResult> {
+      const stage = "server.bug-card.by-meegle";
+      const auth = await authorize(input.cookieHeader, "read", stage);
+      if (!auth.ok) return auth.response;
+      try {
+        const query = bugCardMeegleQuerySchema.parse(input.query);
+        const detail = await getStore().getByMeegleWorkitem(query);
+        if (!detail) return { statusCode: 200, body: { ok: true as const, data: { card: null } } };
+        return { statusCode: 200, body: { ok: true as const, data: withViewer(detail, auth) } };
+      } catch (error) {
+        return errorResult(error, stage);
+      }
+    },
+
+    async saveCard(input: { cookieHeader: string | undefined; recordId: string; body: unknown }): Promise<ControllerResult> {
+      const stage = "server.bug-card.save";
+      const auth = await authorize(input.cookieHeader, "write", stage, input.body);
+      if (!auth.ok) return auth.response;
+      try {
+        const body = saveBugCardSchema.parse(input.body);
+        const content = parseBugCardContent(body.content);
+        assertNoSensitiveContent(content);
+        const result = await getStore().save({
+          ticket: { baseId: body.baseId, tableId: body.tableId, recordId: input.recordId },
+          ...(body.ticketNo ? { ticketNo: body.ticketNo } : {}),
+          expectedRevision: body.expectedRevision, content, contentHash: hashBugCardContent(content),
+          ...(body.sourceSessionId ? { sourceSessionId: body.sourceSessionId } : {}),
+          actor: auth.actor, now: now(),
+        });
+        // The card is saved either way; Meegle only learns about it afterwards and a failure is shown on the card.
+        const ticket = { baseId: body.baseId, tableId: body.tableId, recordId: input.recordId };
+        const meegleSync = await syncDevDescription({ ticket, masterUserId: auth.actor.id });
+        const detail = meegleSync.status === "skipped" ? result.detail : (await getStore().getByTicket(ticket)) ?? result.detail;
+        return { statusCode: 200, body: { ok: true as const, data: { ...detail, changed: result.changed, meegleSync, actionRunId: body.actionRunId } } };
+      } catch (error) {
+        return errorResult(error, stage, input.body);
+      }
+    },
+
+    /** Manual retry of "未同步到 Meegle": writes the current revision again, whatever was written before. */
+    async retryMeegleSync(input: { cookieHeader: string | undefined; recordId: string; body: unknown }): Promise<ControllerResult> {
+      const stage = "server.bug-card.meegle-sync";
+      const auth = await authorize(input.cookieHeader, "write", stage, input.body);
+      if (!auth.ok) return auth.response;
+      try {
+        const body = bugCardTicketQuerySchema.extend({ actionRunId: z.string().trim().min(1).max(128) }).parse(input.body);
+        const ticket = { baseId: body.baseId, tableId: body.tableId, recordId: input.recordId };
+        const detail = await getStore().getByTicket(ticket);
+        if (!detail) throw new BugCardError("BUG_CARD_NOT_FOUND", "卡片不存在。");
+        const meegleSync = await syncDevDescription({ ticket, masterUserId: auth.actor.id, force: true });
+        const fresh = (await getStore().getByTicket(ticket)) ?? detail;
+        return { statusCode: 200, body: { ok: true as const, data: { ...withViewer(fresh, auth), meegleSync, actionRunId: body.actionRunId } } };
+      } catch (error) {
+        return errorResult(error, stage, input.body);
+      }
+    },
+
+    async loadRevision(input: { cookieHeader: string | undefined; recordId: string; revision: string; query: unknown }): Promise<ControllerResult> {
+      const stage = "server.bug-card.revision";
+      const auth = await authorize(input.cookieHeader, "read", stage);
+      if (!auth.ok) return auth.response;
+      try {
+        const query = bugCardTicketQuerySchema.parse(input.query);
+        const result = await getStore().getRevision({ ...query, recordId: input.recordId }, revisionParamSchema.parse(input.revision));
+        if (!result) throw new BugCardError("BUG_CARD_NOT_FOUND", "卡片或该版本不存在。");
+        return { statusCode: 200, body: { ok: true as const, data: result } };
+      } catch (error) {
+        return errorResult(error, stage);
+      }
+    },
+
+    async createReview(input: { cookieHeader: string | undefined; cardId: string; body: unknown }): Promise<ControllerResult> {
+      const stage = "server.bug-card.review";
+      const auth = await authorize(input.cookieHeader, "review", stage, input.body);
+      if (!auth.ok) return auth.response;
+      try {
+        const review = createBugCardReviewSchema.parse(input.body);
+        const result = await getStore().addReview(input.cardId, review, { ...auth.actor, ...(auth.role ? { role: auth.role } : {}) }, now());
+        return { statusCode: 200, body: { ok: true as const, data: { ...result, actionRunId: review.actionRunId } } };
+      } catch (error) {
+        return errorResult(error, stage, input.body);
+      }
+    },
+
+    async listCards(input: { cookieHeader: string | undefined; query: unknown }): Promise<ControllerResult> {
+      const stage = "server.bug-card.list";
+      const auth = await authorize(input.cookieHeader, "read", stage);
+      if (!auth.ok) return auth.response;
+      try {
+        const data = await getStore().list(bugCardListQuerySchema.parse(input.query));
+        return { statusCode: 200, body: { ok: true as const, data } };
+      } catch (error) {
+        return errorResult(error, stage);
+      }
+    },
+
+  };
+}
+
+export function registerWebBugCardRoutes(app: Express) {
+  const controller = createBugCardController();
+  const send = (res: Parameters<Parameters<Express["get"]>[1]>[1], result: ControllerResult) => {
+    res.status(result.statusCode).json(result.body);
+  };
+  app.get("/api/web/lark-tickets/:recordId/bug-card", async (req, res) => {
+    send(res, await controller.loadCard({ cookieHeader: req.headers.cookie, recordId: req.params.recordId, query: req.query }));
+  });
+  app.put("/api/web/lark-tickets/:recordId/bug-card", async (req, res) => {
+    send(res, await controller.saveCard({ cookieHeader: req.headers.cookie, recordId: req.params.recordId, body: req.body }));
+  });
+  app.post("/api/web/lark-tickets/:recordId/bug-card/meegle-sync", async (req, res) => {
+    send(res, await controller.retryMeegleSync({ cookieHeader: req.headers.cookie, recordId: req.params.recordId, body: req.body }));
+  });
+  app.get("/api/web/lark-tickets/:recordId/bug-card/revisions/:revision", async (req, res) => {
+    send(res, await controller.loadRevision({ cookieHeader: req.headers.cookie, recordId: req.params.recordId, revision: req.params.revision, query: req.query }));
+  });
+  app.get("/api/web/bug-cards/by-meegle", async (req, res) => {
+    send(res, await controller.loadCardByMeegle({ cookieHeader: req.headers.cookie, query: req.query }));
+  });
+  app.post("/api/web/bug-cards/:cardId/reviews", async (req, res) => {
+    send(res, await controller.createReview({ cookieHeader: req.headers.cookie, cardId: req.params.cardId, body: req.body }));
+  });
+  app.get("/api/web/bug-cards", async (req, res) => {
+    send(res, await controller.listCards({ cookieHeader: req.headers.cookie, query: req.query }));
+  });
+}

@@ -1,0 +1,107 @@
+import { randomUUID } from "node:crypto";
+import { sql, type Kysely } from "kysely";
+import { createPostgresDatabase, ensureBugCardSchema, ensurePostgresSchema } from "./database.js";
+import type { DatabaseSchema } from "./schema.js";
+import { PostgresBugCardStore } from "./bug-card-store.js";
+import { hashBugCardContent, parseBugCardContent } from "../../domain/bug-card.js";
+import { sampleBugCard } from "../../domain/bug-card-fixtures.js";
+
+// Same guard as the Shadow Eval integration test: only a disposable local octo_eval_test database.
+const uri = process.env.OCTO_EVAL_TEST_POSTGRES_URI;
+const run = uri ? describe : describe.skip;
+run("Bug card / isolated PostgreSQL integration", () => {
+  let db: Kysely<DatabaseSchema>;
+
+  beforeAll(async () => {
+    const url = new URL(uri!);
+    if (!["localhost", "127.0.0.1"].includes(url.hostname) || !url.pathname.startsWith("/octo_eval_test")) throw new Error("Use a disposable local octo_eval_test database.");
+    db = createPostgresDatabase(uri!);
+    // Startup runs the schema on every boot, so both runs must succeed on existing tables.
+    await ensurePostgresSchema(db);
+    await ensurePostgresSchema(db);
+    await ensureBugCardSchema(db);
+  }, 30_000);
+  afterAll(async () => { await db?.destroy(); });
+
+  it("saves a card and rejects a concurrent stale save on real PostgreSQL", async () => {
+    const store = new PostgresBugCardStore(db);
+    const ticket = { baseId: "bug-card-test", tableId: "table", recordId: randomUUID() };
+    const content = parseBugCardContent(sampleBugCard);
+    const actor = { id: "support", name: "Support" };
+    const input = { ticket, expectedRevision: 0, content, contentHash: hashBugCardContent(content), actor, now: new Date().toISOString() };
+    await store.save(input);
+    const edited = { ...content, summary: "改后" };
+    const results = await Promise.allSettled([1, 2].map((n) => store.save({ ...input, expectedRevision: 1,
+      content: { ...edited, summary: `改后-${n}` }, contentHash: hashBugCardContent({ ...edited, summary: `改后-${n}` }) })));
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    expect((await store.getByTicket(ticket))?.card.currentRevision).toBe(2);
+  });
+
+  it("filters, counts and pages the review queue by base/table scope (Q8)", async () => {
+    const store = new PostgresBugCardStore(db);
+    // Fresh table names per run, so earlier runs in this database never enter the counts.
+    const baseId = `scope-${randomUUID().slice(0, 8)}`;
+    const content = parseBugCardContent(sampleBugCard);
+    const actor = { id: "support", name: "Support" };
+    for (const tableId of ["mine", "mine", "other"]) {
+      await store.save({ ticket: { baseId, tableId, recordId: randomUUID() }, expectedRevision: 0, content, contentHash: hashBugCardContent(content), actor, now: new Date().toISOString() });
+    }
+    const mine = await store.list({ reviewStatus: "all", scope: [`${baseId}/mine`], offset: 0, limit: 1 });
+    expect(mine.total).toBe(2);
+    expect(mine.counts.pending).toBe(2);
+    expect(mine.items).toHaveLength(1);
+    expect((await store.list({ reviewStatus: "all", scope: [`${baseId}/mine`, `${baseId}/other`], offset: 0, limit: 50 })).total).toBe(3);
+  });
+
+  it("locks a reviewed card on real PostgreSQL while keeping every review", async () => {
+    const store = new PostgresBugCardStore(db);
+    const baseId = `rev-${randomUUID().slice(0, 8)}`;
+    const ticket = { baseId, tableId: "table", recordId: randomUUID() };
+    const content = parseBugCardContent(sampleBugCard);
+    const support = { id: "support", name: "Support" };
+    const dev = { id: "dev", name: "Dev" };
+    const now = "2031-03-10T04:00:00.000Z";
+    const review = (verdict: "accurate" | "wrong") => ({ revision: 1, verdict, deviationTags: [], actionRunId: randomUUID() });
+    const queue = () => store.list({ reviewStatus: "all", scope: [`${baseId}/table`], offset: 0, limit: 10 });
+    try {
+      const saved = await store.save({ ticket, expectedRevision: 0, content, contentHash: hashBugCardContent(content), actor: support, now });
+      const cardId = saved.detail.card.id;
+      expect((await queue()).counts).toMatchObject({ pending: 1, reviewed: 0 });
+      await store.addReview(cardId, review("wrong"), dev, "2031-03-10T05:00:00.000Z");
+      expect((await queue()).counts).toMatchObject({ pending: 0, reviewed: 1, wrong: 1 });
+
+      // Locked: a changed save is refused with the stored revision untouched.
+      const edited = { ...content, summary: "改后" };
+      await expect(store.save({ ticket, expectedRevision: 1, content: edited, contentHash: hashBugCardContent(edited), actor: support, now: "2031-03-10T06:00:00.000Z" }))
+        .rejects.toMatchObject({ code: "BUG_CARD_LOCKED" });
+      expect((await store.getByTicket(ticket))?.card).toMatchObject({ status: "reviewed", currentRevision: 1 });
+
+      // The same revision can be reviewed again; the newest review wins and the old one stays in history.
+      await store.addReview(cardId, review("accurate"), dev, "2031-03-10T07:00:00.000Z");
+      expect((await queue()).counts).toMatchObject({ reviewed: 1, accurate: 1, wrong: 0 });
+      expect((await store.getByTicket(ticket))?.reviews.map((item) => item.verdict)).toEqual(["accurate", "wrong"]);
+    } finally {
+      await db.deleteFrom("bug_cards").where("base_id", "=", baseId).execute();
+    }
+  });
+
+  it("migrates cards from the old draft/submitted states and drops the P0 exemption table", async () => {
+    const baseId = `mig-${randomUUID().slice(0, 8)}`;
+    const base = { base_id: baseId, table_id: "table", ticket_no: null, current_revision: 1, created_by_user_id: "u", created_by_name: "U",
+      meegle_project_key: null, meegle_type_key: null, meegle_workitem_id: null, meegle_link: null, meegle_created_at: null,
+      meegle_sync_status: null, meegle_sync_error: null, meegle_synced_revision: null, created_at: "2026-12-01T00:00:00.000Z", updated_at: "2026-12-01T00:00:00.000Z" };
+    try {
+      // The old schema's statuses are not in the new type; insert them as the old code did.
+      for (const status of ["draft", "submitted", "reviewed"]) {
+        await db.insertInto("bug_cards").values({ ...base, id: randomUUID(), record_id: status, status: status as never }).execute();
+      }
+      await ensurePostgresSchema(db);
+      const rows = await db.selectFrom("bug_cards").select(["record_id", "status"]).where("base_id", "=", baseId).orderBy("record_id").execute();
+      expect(rows).toEqual([{ record_id: "draft", status: "open" }, { record_id: "reviewed", status: "reviewed" }, { record_id: "submitted", status: "open" }]);
+      const gone = await sql<{ name: string | null }>`SELECT to_regclass('bug_card_p0_exemptions') AS name`.execute(db);
+      expect(gone.rows[0]?.name).toBeNull();
+    } finally {
+      await db.deleteFrom("bug_cards").where("base_id", "=", baseId).execute();
+    }
+  }, 30_000);
+});

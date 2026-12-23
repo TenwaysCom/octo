@@ -65,6 +65,8 @@ const issueTypeMappingSchema = z.object({
   workitemTypeKey: z.string().min(1),
   templateId: z.string().min(1),
   urlSlug: z.string().min(1).optional(),
+  /** Meegle field key of the "Dev Description" field that receives the Bug card (Issue #43 Q15). */
+  devDescriptionField: z.string().min(1).optional(),
   fieldMappings: z.array(fieldMappingSchema).default([]),
 });
 
@@ -140,4 +142,10 @@ export function getFieldMappingsForType(
     return undefined;
   }
   return mapping.fieldMappings;
+}
+
+/** Dev Description field key for a workitem type: the config first, then MEEGLE_DEV_DESCRIPTION_FIELD_KEY. */
+export function getDevDescriptionFieldKey(workitemTypeKey: string, config = loadLarkBaseWorkflowConfig()): string | undefined {
+  const configured = config?.issueTypeMappings.find((mapping) => mapping.workitemTypeKey === workitemTypeKey)?.devDescriptionField;
+  return configured || process.env.MEEGLE_DEV_DESCRIPTION_FIELD_KEY?.trim() || undefined;
 }
