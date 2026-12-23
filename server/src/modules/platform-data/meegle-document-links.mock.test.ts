@@ -13,7 +13,7 @@ function setup() {
   const store = { hasMeegleWorkitem: vi.fn().mockResolvedValue(true) };
   const client = {
     getWorkitemDetails: vi.fn().mockResolvedValue([{ id: "123", type: "story", fields: {} }]),
-    getFields: vi.fn().mockResolvedValue([{ field_key: "field_custom", field_name: "PRD" }]),
+    getFields: vi.fn().mockRejectedValue({ statusCode: 401 }),
     getCommentSourcePage: vi.fn().mockResolvedValue({ items: [], hasMore: false }),
   };
   const clientFor = vi.fn().mockResolvedValue(client);
@@ -40,6 +40,7 @@ describe("Meegle document links", () => {
     expect(ensureSession).toHaveBeenCalledWith("opaque");
     expect(clientFor).toHaveBeenCalledWith("viewer");
     expect(client.getWorkitemDetails).not.toHaveBeenCalled();
+    expect(client.getFields).not.toHaveBeenCalled();
     expect(client.getCommentSourcePage).not.toHaveBeenCalled();
     clientFor.mockResolvedValueOnce(undefined);
     expect(await controller(input)).toMatchObject({ statusCode: 403, body: { error: { errorCode: "MEEGLE_BINDING_REQUIRED" } } });
@@ -49,16 +50,32 @@ describe("Meegle document links", () => {
     expect(JSON.stringify(unavailable)).not.toContain("private store failure");
   });
 
-  it("reads Story PRD from the configured summary and handles nested titles and autolinks", async () => {
+  it("reads Story PRD, nested titles and autolinks without project field permissions", async () => {
     const { client, controller } = setup();
     client.getWorkitemDetails.mockResolvedValueOnce([{ id: "123", type: "story", fields: {
       field_e67b43: { attrs: { href: doc }, content: [{ text: "Design" }] },
       description: "<https://docs.invalid/spec>",
     } }]);
-    expect((await controller(input)).body).toMatchObject({ data: { links: [
+    const { body } = await controller(input);
+    expect(client.getFields).not.toHaveBeenCalled();
+    expect(client.getCommentSourcePage).toHaveBeenCalledWith("demo", "story", "123", 1);
+    expect(body).toMatchObject({ data: { partial: false, links: [
       { url: doc, label: "Design", sources: ["prd"] },
       { url: "https://docs.invalid/spec", label: "", sources: ["description"] },
     ] } });
+  });
+
+  it("ignores Story PRD fields on other types and still reads their description and comments", async () => {
+    const { client, controller } = setup();
+    client.getWorkitemDetails.mockResolvedValueOnce([{ id: "123", type: "bug", fields: {
+      description: doc, field_e67b43: "https://docs.invalid/story", prd: "https://docs.invalid/other",
+    } }]);
+    client.getCommentSourcePage.mockResolvedValueOnce({ items: [{ content: doc }], hasMore: false });
+    const { body } = await controller({ ...input, query: { ...input.query, workItemTypeKey: "bug" } });
+    expect(body).toMatchObject({ data: { partial: false, links: [
+      { url: doc, sources: ["description", "comment"] },
+    ] } });
+    expect(client.getFields).not.toHaveBeenCalled();
   });
 
   it("distinguishes a bounded result from an interrupted scan", async () => {
@@ -71,10 +88,9 @@ describe("Meegle document links", () => {
     if (body.ok && body.data.mode === "scan") expect(body.data.links).toHaveLength(50);
   });
 
-  it("denies expired and revoked credentials even after a field has produced links", async () => {
+  it("rejects expired work item credentials before reading comments", async () => {
     const { client, controller } = setup();
-    client.getWorkitemDetails.mockResolvedValue([{ id: "123", type: "story", fields: { description: doc } }]);
-    client.getFields.mockRejectedValueOnce({ statusCode: 401 });
+    client.getWorkitemDetails.mockRejectedValueOnce({ statusCode: 401 });
     expect(await controller(input)).toMatchObject({ statusCode: 403, body: { error: {
       errorCode: "MEEGLE_AUTH_EXPIRED", actionRunId: expect.any(String),
     } } });
@@ -87,7 +103,7 @@ describe("Meegle document links", () => {
       fields: [
         { field_key: "description", field_value: [{ text: "Intro", marks: [{ attrs: { href: doc } }] },
           { doc_html: '<p>PRIVATE BODY <a href="https://docs.invalid/b">Review</a></p>' }] },
-        { field_key: "field_custom", field_value: JSON.stringify({ ops: [{ insert: "PRD", attributes: { link: doc } }] }) },
+        { field_key: "field_e67b43", field_value: JSON.stringify({ ops: [{ insert: "PRD", attributes: { link: doc } }] }) },
         { field_key: "unrelated", field_value: "https://secret.invalid" },
       ],
     } }]);
@@ -112,7 +128,7 @@ describe("Meegle document links", () => {
 
   it("keeps PRD-only results and reports interrupted pagination, never substitutes an empty list on denial", async () => {
     const { client, controller } = setup();
-    client.getWorkitemDetails.mockResolvedValue([{ id: "123", type: "story", fields: { field_custom: { link: doc } } }]);
+    client.getWorkitemDetails.mockResolvedValue([{ id: "123", type: "story", fields: { field_e67b43: { link: doc } } }]);
     client.getCommentSourcePage.mockRejectedValueOnce(new Error("offline")).mockRejectedValueOnce({ statusCode: 403 });
     expect((await controller(input)).body).toMatchObject({ data: { partial: true, links: [{ url: doc, label: "", sources: ["prd"] }] } });
     expect(await controller(input)).toMatchObject({ statusCode: 403, body: { error: { errorCode: "MEEGLE_ACCESS_DENIED" } } });

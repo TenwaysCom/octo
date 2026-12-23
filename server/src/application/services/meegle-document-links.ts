@@ -95,16 +95,6 @@ export class DocumentAccessError extends Error {
 export async function readDocumentLinks(ref: MeegleWorkitemSyncRef, mode: "scan" | "access", user: string, actionRunId: string, deps: MeeglePreviewDeps) {
   const { projectKey, workItemTypeKey, workItemId } = ref;
   const links = new DocumentLinks();
-  const reportPartial = (stage: string, error: unknown) => {
-    const status = getErrorStatusCode(error);
-    if (status === 401) throw new DocumentAccessError("MEEGLE_AUTH_EXPIRED");
-    if (status === 403) throw new DocumentAccessError("MEEGLE_ACCESS_DENIED");
-    if (status === 400) throw new DocumentAccessError("MEEGLE_ACCESS_UNCONFIRMED");
-    if (status === 404) throw error;
-    logger.warn({ actionRunId, layer: "adapter", module: "meegle-document-links", stage,
-      errorCode: "MEEGLE_DOCUMENT_SOURCE_UNAVAILABLE", status }, "Incomplete Meegle document scan");
-    links.partial = true;
-  };
   try {
     const client = await (deps.clientFor ?? clientFor)(user);
     if (!client) throw new DocumentAccessError("MEEGLE_BINDING_REQUIRED");
@@ -112,8 +102,7 @@ export async function readDocumentLinks(ref: MeegleWorkitemSyncRef, mode: "scan"
     const items = await client.getWorkitemDetails(projectKey, workItemTypeKey, [workItemId]);
     const item = items.find(row => row.id === workItemId && row.type === workItemTypeKey);
     if (!item) return;
-    const metadata = await client.getFields(projectKey).catch(error => { reportPartial("adapter.fields", error); return []; });
-    for (const field of documentFields(item, metadata)) links.collect(field.source, field.value);
+    for (const field of documentFields(item)) links.collect(field.source, field.value);
     // Avoid unbounded requests on a repeated page or an inconsistent total.
     const seen = new Set<string>();
     for (let page = 1; page <= 20; page++) {
@@ -137,9 +126,15 @@ export async function readDocumentLinks(ref: MeegleWorkitemSyncRef, mode: "scan"
     }
   } catch (error) {
     if (error instanceof DocumentAccessError) throw error;
-    if (getErrorStatusCode(error) === 404) return;
-    reportPartial("adapter.scan", error);
+    const status = getErrorStatusCode(error);
+    if (status === 404) return;
+    if (status === 401) throw new DocumentAccessError("MEEGLE_AUTH_EXPIRED");
+    if (status === 403) throw new DocumentAccessError("MEEGLE_ACCESS_DENIED");
+    if (status === 400) throw new DocumentAccessError("MEEGLE_ACCESS_UNCONFIRMED");
     if (!links.links.size) throw error;
+    logger.warn({ actionRunId, layer: "adapter", module: "meegle-document-links", stage: "adapter.scan",
+      errorCode: "MEEGLE_DOCUMENT_SOURCE_UNAVAILABLE", status }, "Incomplete Meegle document scan");
+    links.partial = true;
   }
   return { ...ref, mode, links: [...links.links.values()], partial: links.partial || links.truncated,
     ...(links.truncated && !links.partial ? { truncated: true as const } : {}) };

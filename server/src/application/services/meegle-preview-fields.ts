@@ -76,8 +76,8 @@ function indexFields(type: string, raw: Record<string, unknown>, metadata: Recor
       if (semantic) options.set(semantic, byId);
     }
     values.set(key, value);
-    if (semantic === "description" || semantic === "prd") documents.push({ source: semantic, value });
-    if (type === "story" && semantic === "storySummary") documents.push({ source: "prd", value });
+    if (semantic === "description") documents.push({ source: semantic, value });
+    if (type === "story" && (semantic === "storySummary" || semantic === "prd")) documents.push({ source: "prd", value });
     if (semantic === "links" || semantic === "prd") links.push(richText(value));
     else if (semantic) values.set(semantic, value);
   };
@@ -105,8 +105,9 @@ function indexFields(type: string, raw: Record<string, unknown>, metadata: Recor
   return { values, links, options, documents };
 }
 
-export function documentFields(item: MeegleWorkitem, metadata: Record<string, unknown>[]) {
-  return indexFields(item.type, item.fields, metadata).documents;
+export function documentFields(item: MeegleWorkitem) {
+  // Link extraction only needs keys and aliases in the work item, not project field permissions.
+  return indexFields(item.type, item.fields, []).documents;
 }
 
 export function projectMeegleFields(type: string, payload?: MeegleWorkitem, metadata: Record<string, unknown>[] = []) {
