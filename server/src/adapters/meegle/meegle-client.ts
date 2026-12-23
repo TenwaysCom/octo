@@ -1585,6 +1585,12 @@ export class MeegleClient {
   }
 
   async getCommentPage(projectKey: string, workitemType: string, workitemId: string) {
+    const { items, hasMore } = await this.getCommentSourcePage(projectKey, workitemType, workitemId);
+    return { items: items.map(parseComment), hasMore };
+  }
+
+  /** Read before converting rich text to preview text. Raw rows stay inside the server. */
+  async getCommentSourcePage(projectKey: string, workitemType: string, workitemId: string, pageNum?: number) {
     const req: ApiReq = {
       httpMethod: "GET",
       apiPath: API_PATH_COMMENT_LIST,
@@ -1593,15 +1599,17 @@ export class MeegleClient {
         work_item_type_key: workitemType,
         work_item_id: workitemId,
       },
-      queryParams: {},
+      queryParams: pageNum ? { page_num: String(pageNum), page_size: "50" } : {},
     };
 
     const data = await this.request(req);
     const items = checkedItems(data, ["items", "comments", "list"]);
     const page = asRecordValue(data.data) ?? data;
     const pagination = asRecordValue(page.pagination) ?? asRecordValue(data.pagination) ?? page;
-    const hasMore = pagination.has_more === true || Number(pagination.total) > items.length;
-    return { items: items.map(parseComment), hasMore };
+    const size = Number(pagination.page_size) || items.length;
+    const offset = ((pageNum ?? 1) - 1) * size;
+    const hasMore = pagination.has_more === true || Number(pagination.total) > offset + items.length;
+    return { items, hasMore };
   }
 
   async updateComment(

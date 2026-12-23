@@ -18,6 +18,8 @@ import {
   meeglePullRequestCandidatesQuerySchema,
   meeglePullRequestCandidatesResponseSchema,
   meegleSprintHistoryResponseSchema,
+  meegleDocumentQuerySchema,
+  meegleDocumentResponseSchema,
   meegleWorkitemPreviewQuerySchema,
   meegleWorkitemPreviewResponseSchema,
   parsePlatformDataListResponse,
@@ -218,6 +220,34 @@ export function createWebMeegleSprintHistoryController(deps: {
         statusCode: 500,
         body: { ok: false as const, error: { errorCode: "MEEGLE_SPRINT_HISTORY_READ_FAILED", errorMessage: "无法读取 Sprint 历史。" } },
       };
+    }
+  };
+}
+
+export function createWebMeegleDocumentLinksController(deps: {
+  service: Pick<PlatformDataService, "getMeegleDocumentLinks">;
+  ensureSession?: (sessionToken: string | undefined) => Promise<WebSessionResult>;
+}) {
+  const ensureSession = deps.ensureSession ?? resolveLarkWebSessionIdentity;
+  return async (input: { cookieHeader: string | undefined; query: unknown }) => {
+    const actionRunId = randomUUID();
+    const failure = (statusCode: number, stage: string, errorCode: string, errorMessage: string) => ({
+      statusCode, body: { ok: false as const, error: {
+        layer: "server", module: "meegle-document-links", stage, errorCode, errorMessage, actionRunId,
+      } },
+    });
+    const session = await ensureSession(readCookie(input.cookieHeader, WEB_SESSION_COOKIE_NAME));
+    if (!session.ok) return failure(401, "server.auth", session.errorCode, session.errorMessage);
+    if (!modulesFor(session).meegle) return failure(403, "server.auth", "WORKSPACE_ACCESS_DENIED", "无权查看工作项。");
+    const query = meegleDocumentQuerySchema.safeParse(input.query);
+    if (!query.success) return failure(400, "server.validation", "INVALID_REQUEST", "无效的工作项参数。");
+    try {
+      const result = await deps.service.getMeegleDocumentLinks(query.data, session.masterUserId);
+      if (!result) return failure(404, "server.lookup", "MEEGLE_WORKITEM_NOT_FOUND", "工作项不可用。");
+      const data = meegleDocumentResponseSchema.parse(result);
+      return { statusCode: 200, body: { ok: true as const, actionRunId, data } };
+    } catch {
+      return failure(502, "server.workflow", "MEEGLE_DOCUMENT_LINKS_FAILED", "无法读取关联文档。");
     }
   };
 }

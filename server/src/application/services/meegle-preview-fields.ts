@@ -19,7 +19,7 @@ export function getMeeglePreviewFieldKeys(type: string): string[] {
 }
 
 const aliases = {
-  description: ["description", "descriptionText", "需求描述", "缺陷描述", "问题描述", "描述"],
+  description: ["description", "descriptionText", "Feature Description", "需求描述", "缺陷描述", "问题描述", "描述"],
   storySummary: [story, "storySummary", "需求概述", "需求摘要"],
   acceptanceCriteria: ["acceptanceCriteria", "acceptanceCriterion", "acceptanceStandards", "验收标准", "验收条件"],
   techSummary: [tech, "techSummary", "technicalSummary", "技术方案", "技术摘要"],
@@ -28,7 +28,8 @@ const aliases = {
   actualResult: ["actualResult", "actualResults", "actualBehavior", "实际结果"],
   system: ["system", "系统", "所属系统"],
   relevantSystem: ["relevantSystem", "相关系统"],
-  links: [sourceTicket, "requirementDocument", "prd", "prdLink", "需求文档", "需求文档链接"],
+  links: [sourceTicket],
+  prd: ["requirementDocument", "prd", "prdLink", "需求文档", "需求文档链接"],
 };
 type Field = keyof typeof aliases;
 const normalize = (key: string) => key.toLowerCase().replace(/[\s_-]+/g, "");
@@ -58,6 +59,7 @@ export function previewText(value: unknown): string {
 function indexFields(raw: Record<string, unknown>, metadata: Record<string, unknown>[]) {
   const values = new Map<string, unknown>();
   const links: string[] = [];
+  const documents: { source: "description" | "prd"; value: unknown }[] = [];
   const options = new Map<string, Map<string, string>>();
   const add = (key: string, value: unknown, names: unknown[]) => {
     const semantic = [key, ...names].map((name) => typeof name === "string" && semanticFields.get(normalize(name))).find(Boolean);
@@ -74,7 +76,8 @@ function indexFields(raw: Record<string, unknown>, metadata: Record<string, unkn
       if (semantic) options.set(semantic, byId);
     }
     values.set(key, value);
-    if (semantic === "links") links.push(richText(value));
+    if (semantic === "description" || semantic === "prd") documents.push({ source: semantic, value });
+    if (semantic === "links" || semantic === "prd") links.push(richText(value));
     else if (semantic) values.set(semantic, value);
   };
   const labels = new Map(metadata.map((field) => [field.field_key ?? field.key, field]));
@@ -92,12 +95,18 @@ function indexFields(raw: Record<string, unknown>, metadata: Record<string, unkn
     } else {
       for (const [key, value] of Object.entries(record(container) ?? {})) {
         if (key === "fields" || key === "work_item_fields") visit(value, depth + 1);
-        else add(key, value, [labels.get(key)?.field_name]);
+        else add(key, value, [labels.get(key)?.field_name, labels.get(key)?.field_alias, labels.get(key)?.name]);
       }
     }
   }
   visit(raw);
-  return { values, links, options };
+  return { values, links, options, documents };
+}
+
+export function documentFields(item: MeegleWorkitem, metadata: Record<string, unknown>[]) {
+  return indexFields(item.fields, metadata.filter(field =>
+    field && (!field.work_item_type_key || field.work_item_type_key === item.type),
+  )).documents;
 }
 
 export function projectMeegleFields(type: string, payload?: MeegleWorkitem, metadata: Record<string, unknown>[] = []) {

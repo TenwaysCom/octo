@@ -4,11 +4,13 @@ import {
   type GitHubPullRequestListFilters,
   type LarkBaseTicketListFilters,
   type MeegleWorkitemListFilters,
+  type MeegleWorkitemSyncRef,
   type PlatformSyncStore,
 } from "../../adapters/postgres/platform-sync-store.js";
 import type { OdooDevopsEnvironment } from "../../adapters/odoo-devops/odoo-devops-branches-client.js";
 import type { OdooDevopsBranchesService, OdooDevopsBranchesAsyncResult } from "./odoo-devops-branches.service.js";
 import { isMeegleSprintType } from "../../domain/meegle-workitem-types.js";
+import { readDocumentLinks } from "./meegle-document-links.js";
 import { readMeeglePreview, type MeeglePreviewDeps, type MeeglePreviewQuery } from "./meegle-preview.service.js";
 import { logger } from "../../logger.js";
 import {
@@ -133,6 +135,12 @@ export class PlatformDataService {
       sprintDetails,
       sprintWorkitems: await this.attachMeegleRelations(sprintWorkitems),
     };
+  }
+
+  async getMeegleDocumentLinks(query: MeegleWorkitemSyncRef & { mode: "access" | "scan" }, masterUserId: string) {
+    const { mode, ...ref } = query;
+    if (isMeegleSprintType(ref.workItemTypeKey) || !await this.syncStore.hasMeegleWorkitem(ref)) return;
+    return readDocumentLinks(ref, mode, masterUserId, this.meeglePreviewDeps);
   }
 
   async getMeegleWorkitemPreview(query: MeeglePreviewQuery, masterUserId: string, actionRunId: string) {
