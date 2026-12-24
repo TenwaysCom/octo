@@ -85,6 +85,46 @@ run("Bug card / isolated PostgreSQL integration", () => {
     }
   });
 
+  it("answers reviews sent at the same moment under one operation id without a database error", async () => {
+    const store = new PostgresBugCardStore(db);
+    const baseId = `race-${randomUUID().slice(0, 8)}`;
+    const content = parseBugCardContent(sampleBugCard);
+    const now = "2031-03-10T04:00:00.000Z", dev = { id: "dev", name: "Dev" }, other = { id: "dev-2", name: "Dev 2" };
+    const newCard = async () => (await store.save({ ticket: { baseId, tableId: "table", recordId: randomUUID() }, expectedRevision: 0, content,
+      contentHash: hashBugCardContent(content), actor: { id: "support", name: "Support" }, now })).detail.card.id;
+    // Holds the cards' rows until every request has passed its first queries, so that they really overlap.
+    const together = async (requests: Array<{ cardId: string; reviewer: typeof dev }>) => {
+      const review = { revision: 1, verdict: "accurate" as const, deviationTags: [], actionRunId: randomUUID() };
+      let pending: Array<ReturnType<typeof store.addReview>> = [];
+      await db.transaction().execute(async (trx) => {
+        await trx.selectFrom("bug_cards").select("id").where("id", "in", requests.map((item) => item.cardId)).forUpdate().execute();
+        pending = requests.map((item) => store.addReview(item.cardId, review, item.reviewer, now));
+        pending.forEach((item) => { item.catch(() => undefined); });
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      });
+      return Promise.allSettled(pending);
+    };
+    const conflicts = (results: PromiseSettledResult<unknown>[]) => results.filter((item) => item.status === "rejected").map((item) => (item as PromiseRejectedResult).reason);
+    try {
+      const a = await newCard(), b = await newCard(), c = await newCard();
+      // The same review twice: one is stored, the other gets it back.
+      const same = await together([{ cardId: a, reviewer: dev }, { cardId: a, reviewer: dev }]);
+      expect(conflicts(same)).toEqual([]);
+      const values = same.map((item) => (item as PromiseFulfilledResult<Awaited<ReturnType<typeof store.addReview>>>).value);
+      expect(values.map((item) => item.replayed).sort()).toEqual([false, true]);
+      expect(values[0]!.review).toEqual(values[1]!.review);
+      expect(values.map((item) => item.card.status)).toEqual(["reviewed", "reviewed"]);
+      expect(await db.selectFrom("bug_card_reviews").select("id").where("card_id", "=", a).execute()).toHaveLength(1);
+      // Another person or another card under that id: a clear conflict, and only one review is stored.
+      for (const requests of [[{ cardId: b, reviewer: dev }, { cardId: b, reviewer: other }], [{ cardId: b, reviewer: dev }, { cardId: c, reviewer: dev }]]) {
+        expect(conflicts(await together(requests))).toEqual([expect.objectContaining({ code: "BUG_CARD_ACTION_RUN_CONFLICT", statusCode: 409 })]);
+      }
+      expect(await db.selectFrom("bug_card_reviews").select("id").where("card_id", "in", [b, c]).execute()).toHaveLength(2);
+    } finally {
+      await db.deleteFrom("bug_cards").where("base_id", "=", baseId).execute();
+    }
+  });
+
   it("migrates cards from the old draft/submitted states and drops the P0 exemption table", async () => {
     const baseId = `mig-${randomUUID().slice(0, 8)}`;
     const base = { base_id: baseId, table_id: "table", ticket_no: null, current_revision: 1, created_by_user_id: "u", created_by_name: "U",

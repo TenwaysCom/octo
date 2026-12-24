@@ -217,16 +217,16 @@ export class PostgresBugCardStore {
 
   async addReview(cardId: string, review: CreateBugCardReview, reviewer: BugCardActor & { role?: string }, now: string): Promise<{ review: BugCardReviewView; card: BugCardSummary; replayed: boolean }> {
     return this.transaction(async (trx) => {
+      // Lock first: a retry sent at the same moment waits here and then finds the stored review below.
+      const card = await trx.selectFrom("bug_cards").selectAll().where("id", "=", cardId).forUpdate().executeTakeFirst();
+      if (!card) throw new BugCardError("BUG_CARD_NOT_FOUND", "卡片不存在。");
       const previous = await trx.selectFrom("bug_card_reviews").selectAll().where("action_run_id", "=", review.actionRunId).executeTakeFirst();
       if (previous) {
         if (previous.card_id !== cardId || previous.reviewer_user_id !== reviewer.id) {
-          throw new BugCardError("BUG_CARD_ACTION_RUN_CONFLICT", "这次操作编号已被其他评价使用，请刷新后重试。");
+          throw actionRunConflict();
         }
-        const card = await trx.selectFrom("bug_cards").selectAll().where("id", "=", cardId).executeTakeFirstOrThrow();
         return { review: toReview(previous), card: toSummary(card), replayed: true };
       }
-      const card = await trx.selectFrom("bug_cards").selectAll().where("id", "=", cardId).forUpdate().executeTakeFirst();
-      if (!card) throw new BugCardError("BUG_CARD_NOT_FOUND", "卡片不存在。");
       if (card.created_by_user_id === reviewer.id) {
         throw new BugCardError("BUG_CARD_SELF_REVIEW_FORBIDDEN", "卡片创建者不能评价自己的卡片。");
       }
@@ -241,7 +241,9 @@ export class PostgresBugCardStore {
         id: randomUUID(), card_id: cardId, revision: review.revision, verdict: review.verdict,
         deviation_tags_json: JSON.stringify(review.deviationTags), note: review.note || null, pr_link: review.prLink || null,
         reviewer_user_id: reviewer.id, reviewer_name: reviewer.name, reviewer_role: reviewer.role?.trim() || null, reviewed_at: reviewedAt, action_run_id: review.actionRunId,
-      }).returningAll().executeTakeFirstOrThrow();
+      }).onConflict((oc) => oc.column("action_run_id").doNothing()).returningAll().executeTakeFirst();
+      // The lock covers one card; a review of another card may have taken the id since the check above.
+      if (!row) throw actionRunConflict();
       const updated = await trx.updateTable("bug_cards").set({ status: "reviewed", updated_at: reviewedAt })
         .where("id", "=", cardId).returningAll().executeTakeFirstOrThrow();
       return { review: toReview(row), card: toSummary(updated), replayed: false };
@@ -358,6 +360,10 @@ async function insertRevision(db: Kysely<DatabaseSchema>, cardId: string, revisi
 
 function revisionConflict(currentRevision: number) {
   return new BugCardError("BUG_CARD_REVISION_CONFLICT", "卡片已被其他人修改，请刷新后合并你的修改再保存。", { currentRevision });
+}
+
+function actionRunConflict(): BugCardError {
+  return new BugCardError("BUG_CARD_ACTION_RUN_CONFLICT", "这次操作编号已被其他评价使用，请刷新后重试。");
 }
 
 function parseContent(value: string | undefined): Partial<BugCardContent> {
