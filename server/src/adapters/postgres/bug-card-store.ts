@@ -130,6 +130,12 @@ export class PostgresBugCardStore {
     return row ? this.detail(this.database, row) : undefined;
   }
 
+  /** The card without its content, to find out which Ticket a card ID really belongs to. */
+  async getSummary(cardId: string): Promise<BugCardSummary | undefined> {
+    const row = await this.database.selectFrom("bug_cards").selectAll().where("id", "=", cardId).executeTakeFirst();
+    return row ? toSummary(row) : undefined;
+  }
+
   /** The ticket's Issue type as synced from Lark; only a Bug ticket may have a card (decision log R15). */
   async findTicketIssueType(ticket: BugCardTicketRef): Promise<string | undefined> {
     const row = await this.database.selectFrom("lark_base_ticket_syncs").select("issue_type")

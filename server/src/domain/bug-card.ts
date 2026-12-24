@@ -242,7 +242,8 @@ export type BugCardErrorCode =
   | "BUG_CARD_LOCKED"
   | "BUG_CARD_NOT_FOUND"
   | "BUG_CARD_NOT_APPLICABLE"
-  | "BUG_CARD_ACTION_RUN_CONFLICT";
+  | "BUG_CARD_ACTION_RUN_CONFLICT"
+  | "BUG_CARD_SCOPE_UNAVAILABLE";
 
 const BUG_CARD_ERROR_STATUS: Record<BugCardErrorCode, number> = {
   BUG_CARD_INVALID: 400,
@@ -254,6 +255,7 @@ const BUG_CARD_ERROR_STATUS: Record<BugCardErrorCode, number> = {
   BUG_CARD_NOT_FOUND: 404,
   BUG_CARD_NOT_APPLICABLE: 409,
   BUG_CARD_ACTION_RUN_CONFLICT: 409,
+  BUG_CARD_SCOPE_UNAVAILABLE: 503,
 };
 
 /** Only a Bug ticket may have a card (decision log R15). Lark labels it "Bug" and Octo maps it to Production Bug; both count. */

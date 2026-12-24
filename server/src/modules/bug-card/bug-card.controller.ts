@@ -1,6 +1,7 @@
 import type { Express } from "express";
 import { z, ZodError } from "zod";
 import { PostgresBugCardStore, type BugCardDetail } from "../../adapters/postgres/bug-card-store.js";
+import { readTicketTables } from "../../config/platform-sync-config.js";
 import { createDevDescriptionSync, type DevDescriptionSyncResult } from "../../application/services/bug-card-meegle.service.js";
 import {
   assertNoSensitiveContent,
@@ -20,7 +21,7 @@ import { modulesFor, type Modules } from "../lark-auth/web-workspace-access.js";
 import { logger } from "../../logger.js";
 
 type WebIdentity = Awaited<ReturnType<typeof resolveLarkWebSessionIdentity>>;
-type BugCardStore = Pick<PostgresBugCardStore, "getByTicket" | "findTicketIssueType" | "getByMeegleWorkitem" | "getRevision" | "save" | "addReview" | "list">;
+type BugCardStore = Pick<PostgresBugCardStore, "getByTicket" | "getSummary" | "findTicketIssueType" | "getByMeegleWorkitem" | "getRevision" | "save" | "addReview" | "list">;
 
 type Access = "read" | "write" | "review";
 
@@ -85,6 +86,8 @@ export function createBugCardController(deps: {
   store?: BugCardStore;
   resolveSession?: (sessionToken: string | undefined) => Promise<WebIdentity>;
   now?: () => string;
+  /** The team's Ticket tables, read for every request so a removed table takes effect at once. */
+  ticketTables?: () => Promise<Array<{ baseId: string; tableId: string }>>;
   /** Writes the card into the Meegle Dev Description; never throws (see bug-card-meegle.service). */
   syncDevDescription?: (input: { ticket: { baseId: string; tableId: string; recordId: string }; masterUserId: string; force?: boolean; actionRunId?: string }) => Promise<DevDescriptionSyncResult>;
 } = {}) {
@@ -100,6 +103,28 @@ export function createBugCardController(deps: {
     if (!allows[access](modules)) return { ok: false as const, response: failure(403, stage, "WORKSPACE_ACCESS_DENIED", denied[access], readActionRunId(input)) };
     // Role names are only recorded with a review for later reading; they decide nothing.
     return { ok: true as const, modules, role: session.workspaceAccess?.roles.join(", ").slice(0, 200) || undefined, actor: { id: session.masterUserId, name: session.user.larkName || "未命名用户" } };
+  };
+
+  const readTables = async () => {
+    try {
+      return await (deps.ticketTables ?? readTicketTables)();
+    } catch (error) {
+      cardLogger.error({ message: error instanceof Error ? error.message : String(error) }, "BUG_CARD_SCOPE_UNAVAILABLE");
+      throw new BugCardError("BUG_CARD_SCOPE_UNAVAILABLE", "暂时无法确认团队的工单表范围，请联系管理员检查同步配置。");
+    }
+  };
+  const isTeamTicket = async (ticket: { baseId: string; tableId: string }) =>
+    (await readTables()).some((table) => table.baseId === ticket.baseId && table.tableId === ticket.tableId);
+  /** 404, not 403: a card outside the team's tables looks the same as one that does not exist. */
+  const requireTeamTicket = async (ticket: { baseId: string; tableId: string }) => {
+    if (!(await isTeamTicket(ticket))) throw new BugCardError("BUG_CARD_NOT_FOUND", "卡片不存在，或不在团队的工单范围内。");
+  };
+  /** The Ticket comes from the stored card, never from the request. */
+  const requireTeamCard = async (cardId: string) => {
+    const card = await getStore().getSummary(cardId);
+    if (!card) throw new BugCardError("BUG_CARD_NOT_FOUND", "卡片不存在。");
+    await requireTeamTicket(card.ticket);
+    return card;
   };
 
   const withViewer = <T extends { card: { createdByUserId: string } }>(detail: T, auth: { actor: { id: string }; modules: Modules }) => {
@@ -126,11 +151,24 @@ export function createBugCardController(deps: {
         const query = bugCardTicketQuerySchema.parse(input.query);
         const store = getStore();
         const ticket = { ...query, recordId: input.recordId };
+        await requireTeamTicket(ticket);
         const detail = await store.getByTicket(ticket);
         // The workbench decides who may create a card from the Issue type; null means Octo does not know it.
         const ticketIssueType = (await store.findTicketIssueType(ticket).catch(() => undefined)) ?? null;
         if (!detail) return { statusCode: 200, body: { ok: true as const, data: { card: null, ticketIssueType } } };
         return { statusCode: 200, body: { ok: true as const, data: { ...withViewer(detail, auth), ticketIssueType } } };
+      } catch (error) {
+        return errorResult(error, stage);
+      }
+    },
+
+    /** Which Ticket a card belongs to, so the workbench can check its own scope before it sends a review. */
+    async loadSummary(input: { cookieHeader: string | undefined; cardId: string }): Promise<ControllerResult> {
+      const stage = "server.bug-card.summary";
+      const auth = await authorize(input.cookieHeader, "read", stage);
+      if (!auth.ok) return auth.response;
+      try {
+        return { statusCode: 200, body: { ok: true as const, data: { card: await requireTeamCard(input.cardId) } } };
       } catch (error) {
         return errorResult(error, stage);
       }
@@ -144,7 +182,7 @@ export function createBugCardController(deps: {
       try {
         const query = bugCardMeegleQuerySchema.parse(input.query);
         const detail = await getStore().getByMeegleWorkitem(query);
-        if (!detail) return { statusCode: 200, body: { ok: true as const, data: { card: null } } };
+        if (!detail || !(await isTeamTicket(detail.card.ticket))) return { statusCode: 200, body: { ok: true as const, data: { card: null } } };
         return { statusCode: 200, body: { ok: true as const, data: withViewer(detail, auth) } };
       } catch (error) {
         return errorResult(error, stage);
@@ -160,6 +198,7 @@ export function createBugCardController(deps: {
         const content = parseBugCardContent(body.content);
         assertNoSensitiveContent(content);
         const ticket = { baseId: body.baseId, tableId: body.tableId, recordId: input.recordId };
+        await requireTeamTicket(ticket);
         // A failed lookup throws, so nothing is saved for a ticket Octo cannot vouch for.
         if (!isBugIssueType(await getStore().findTicketIssueType(ticket))) {
           throw new BugCardError("BUG_CARD_NOT_APPLICABLE", "只有已同步到 Octo、且 Issue 类型为 Bug 的工单能保存 Bug 卡片。");
@@ -188,6 +227,7 @@ export function createBugCardController(deps: {
       try {
         const body = bugCardTicketQuerySchema.extend({ actionRunId: z.string().trim().min(1).max(128) }).parse(input.body);
         const ticket = { baseId: body.baseId, tableId: body.tableId, recordId: input.recordId };
+        await requireTeamTicket(ticket);
         const detail = await getStore().getByTicket(ticket);
         if (!detail) throw new BugCardError("BUG_CARD_NOT_FOUND", "卡片不存在。");
         const meegleSync = await syncDevDescription({ ticket, masterUserId: auth.actor.id, force: true, actionRunId: body.actionRunId });
@@ -204,6 +244,7 @@ export function createBugCardController(deps: {
       if (!auth.ok) return auth.response;
       try {
         const query = bugCardTicketQuerySchema.parse(input.query);
+        await requireTeamTicket(query);
         const result = await getStore().getRevision({ ...query, recordId: input.recordId }, revisionParamSchema.parse(input.revision));
         if (!result) throw new BugCardError("BUG_CARD_NOT_FOUND", "卡片或该版本不存在。");
         return { statusCode: 200, body: { ok: true as const, data: result } };
@@ -218,6 +259,8 @@ export function createBugCardController(deps: {
       if (!auth.ok) return auth.response;
       try {
         const review = createBugCardReviewSchema.parse(input.body);
+        // A page opened earlier may still hold the ID of a card whose table the team no longer has.
+        await requireTeamCard(input.cardId);
         const result = await getStore().addReview(input.cardId, review, { ...auth.actor, ...(auth.role ? { role: auth.role } : {}) }, now());
         return { statusCode: 200, body: { ok: true as const, data: { ...result, actionRunId: review.actionRunId } } };
       } catch (error) {
@@ -230,7 +273,11 @@ export function createBugCardController(deps: {
       const auth = await authorize(input.cookieHeader, "read", stage);
       if (!auth.ok) return auth.response;
       try {
-        const data = await getStore().list(bugCardListQuerySchema.parse(input.query));
+        const query = bugCardListQuerySchema.parse(input.query);
+        // The requested scope can only narrow the team's tables.
+        const scope = (await readTables()).map((table) => `${table.baseId}/${table.tableId}`).filter((table) => !query.scope || query.scope.includes(table));
+        const data = scope.length ? await getStore().list({ ...query, scope })
+          : { items: [], total: 0, counts: { pending: 0, reviewed: 0, accurate: 0, partial: 0, wrong: 0 } };
         return { statusCode: 200, body: { ok: true as const, data } };
       } catch (error) {
         return errorResult(error, stage);
@@ -259,6 +306,9 @@ export function registerWebBugCardRoutes(app: Express) {
   });
   app.get("/api/web/bug-cards/by-meegle", async (req, res) => {
     send(res, await controller.loadCardByMeegle({ cookieHeader: req.headers.cookie, query: req.query }));
+  });
+  app.get("/api/web/bug-cards/:cardId", async (req, res) => {
+    send(res, await controller.loadSummary({ cookieHeader: req.headers.cookie, cardId: req.params.cardId }));
   });
   app.post("/api/web/bug-cards/:cardId/reviews", async (req, res) => {
     send(res, await controller.createReview({ cookieHeader: req.headers.cookie, cardId: req.params.cardId, body: req.body }));

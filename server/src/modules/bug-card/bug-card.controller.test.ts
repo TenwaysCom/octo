@@ -10,16 +10,17 @@ const devSession = { ...pmSession, workspaceAccess: testAccess({ ticket: 1, meeg
 const cookieHeader = "octo_web_session=s";
 const content = sampleBugCard;
 const saveBody = { baseId: "app_1", tableId: "tbl_1", ticketNo: "2602", expectedRevision: 0, content, actionRunId: "run-1" };
-const detail = { card: { id: "card-1", status: "open", createdByUserId: "support-1", currentRevision: 1 }, current: {}, revisions: [], reviews: [] };
+const detail = { card: { id: "card-1", ticket: { baseId: "app_1", tableId: "tbl_1", recordId: "rec_1" }, status: "open", createdByUserId: "support-1", currentRevision: 1 }, current: {}, revisions: [], reviews: [] };
 
-function setup(session: unknown = pmSession, store: Record<string, unknown> = {}, syncResult: unknown = { status: "synced", revision: 1 }) {
+function setup(session: unknown = pmSession, store: Record<string, unknown> = {}, syncResult: unknown = { status: "synced", revision: 1 },
+  ticketTables: () => Promise<Array<{ baseId: string; tableId: string }>> = async () => [{ baseId: "app_1", tableId: "tbl_1" }]) {
   const syncDevDescription = vi.fn().mockResolvedValue(syncResult);
   const fullStore = {
     getByTicket: vi.fn().mockResolvedValue(detail), getRevision: vi.fn(), save: vi.fn().mockResolvedValue({ detail, changed: true }),
-    addReview: vi.fn(), getByMeegleWorkitem: vi.fn().mockResolvedValue(detail), findTicketIssueType: vi.fn().mockResolvedValue("Bug"), list: vi.fn(), ...store,
+    addReview: vi.fn(), getByMeegleWorkitem: vi.fn().mockResolvedValue(detail), findTicketIssueType: vi.fn().mockResolvedValue("Bug"), list: vi.fn(), getSummary: vi.fn().mockResolvedValue(detail.card), ...store,
   };
   const controller = createBugCardController({ store: fullStore as never, resolveSession: vi.fn().mockResolvedValue(session),
-    syncDevDescription: syncDevDescription as never, now: () => "2026-12-16T00:00:00.000Z" });
+    ticketTables, syncDevDescription: syncDevDescription as never, now: () => "2026-12-16T00:00:00.000Z" });
   return { controller, store: fullStore, syncDevDescription };
 }
 
@@ -29,7 +30,7 @@ describe("bug card controller", () => {
     registerWebBugCardRoutes(app as never);
     expect(app.get.mock.calls.map((call) => call[0])).toEqual([
       "/api/web/lark-tickets/:recordId/bug-card", "/api/web/lark-tickets/:recordId/bug-card/revisions/:revision",
-      "/api/web/bug-cards/by-meegle", "/api/web/bug-cards"]);
+      "/api/web/bug-cards/by-meegle", "/api/web/bug-cards/:cardId", "/api/web/bug-cards"]);
     expect(app.put).toHaveBeenCalledWith("/api/web/lark-tickets/:recordId/bug-card", expect.any(Function));
     expect(app.post).toHaveBeenCalledWith("/api/web/lark-tickets/:recordId/bug-card/meegle-sync", expect.any(Function));
     expect(app.post).toHaveBeenCalledWith("/api/web/bug-cards/:cardId/reviews", expect.any(Function));
@@ -278,6 +279,72 @@ describe("bug card controller", () => {
     const result = await controller.listCards({ cookieHeader, query: {} });
     expect(result).toMatchObject({ statusCode: 500, body: { error: { errorCode: "BUG_CARD_REQUEST_FAILED" } } });
     expect(JSON.stringify(result)).not.toContain("10.0.0.1");
+  });
+
+  describe("when the card's table is no longer one of the team's Ticket tables", () => {
+    const meegleOnly = { ...devSession, workspaceAccess: testAccess({ meegle: 1 }) };
+    const removed = async () => [{ baseId: "app_1", tableId: "tbl_other" }];
+    const query = { baseId: "app_1", tableId: "tbl_1" };
+    const review = { revision: 1, verdict: "accurate", actionRunId: "run-8" };
+    const notFound = { statusCode: 404, body: { ok: false, error: { errorCode: "BUG_CARD_NOT_FOUND" } } };
+
+    it("refuses a review sent from a page opened before", async () => {
+      const { controller, store } = setup(meegleOnly, {}, undefined, removed);
+      expect(await controller.createReview({ cookieHeader, cardId: "card-1", body: review })).toMatchObject(notFound);
+      expect(store.getSummary).toHaveBeenCalledWith("card-1");
+      expect(store.addReview).not.toHaveBeenCalled();
+    });
+
+    it("neither reads, saves nor syncs the card", async () => {
+      const { controller, store, syncDevDescription } = setup({ ...pmSession, workspaceAccess: testAccess({ ticket: 2, meegle: 1 }) }, {}, undefined, removed);
+      expect(await controller.loadCard({ cookieHeader, recordId: "rec_1", query })).toMatchObject(notFound);
+      expect(await controller.loadSummary({ cookieHeader, cardId: "card-1" })).toMatchObject(notFound);
+      expect(await controller.loadRevision({ cookieHeader, recordId: "rec_1", revision: "1", query })).toMatchObject(notFound);
+      expect(await controller.loadCardByMeegle({ cookieHeader, query: { projectKey: "p1", workitemId: "w1" } })).toEqual({ statusCode: 200, body: { ok: true, data: { card: null } } });
+      expect(await controller.saveCard({ cookieHeader, recordId: "rec_1", body: saveBody })).toMatchObject(notFound);
+      expect(await controller.retryMeegleSync({ cookieHeader, recordId: "rec_1", body: { ...query, actionRunId: "run-8" } })).toMatchObject(notFound);
+      expect(store.save).not.toHaveBeenCalled();
+      expect(syncDevDescription).not.toHaveBeenCalled();
+    });
+
+    it("keeps reviews of the team's own cards open to someone with Meegle only", async () => {
+      const { controller, store } = setup(meegleOnly, { addReview: vi.fn().mockResolvedValue({ review: {}, card: {}, replayed: false }) });
+      expect((await controller.createReview({ cookieHeader, cardId: "card-1", body: review })).statusCode).toBe(200);
+      expect(store.addReview).toHaveBeenCalled();
+    });
+
+    it("answers 404 for a card that does not exist", async () => {
+      const { controller, store } = setup(meegleOnly, { getSummary: vi.fn().mockResolvedValue(undefined) });
+      expect(await controller.createReview({ cookieHeader, cardId: "nope", body: review })).toMatchObject(notFound);
+      expect(store.addReview).not.toHaveBeenCalled();
+    });
+
+    it("refuses everything, without exposing the reason, when the team's tables cannot be read", async () => {
+      const { controller, store } = setup(meegleOnly, {}, undefined, async () => { throw new Error("Unable to read /srv/secret.json"); });
+      const result = await controller.createReview({ cookieHeader, cardId: "card-1", body: review });
+      expect(result).toMatchObject({ statusCode: 503, body: { error: { errorCode: "BUG_CARD_SCOPE_UNAVAILABLE", actionRunId: "run-8" } } });
+      expect(JSON.stringify(result)).not.toContain("secret.json");
+      expect(await controller.listCards({ cookieHeader, query: {} })).toMatchObject({ statusCode: 503 });
+      expect(store.addReview).not.toHaveBeenCalled();
+      expect(store.list).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["no scope means the team's tables, not every table", undefined, ["app_1/tbl_1", "app_2/tbl_2"]],
+      ["a requested scope can only narrow them", ["app_2/tbl_2", "app_9/tbl_9"], ["app_2/tbl_2"]],
+    ])("counts the queue within the team's tables: %s", async (_label, scope, expected) => {
+      const { controller, store } = setup(meegleOnly, { list: vi.fn().mockResolvedValue({ items: [] }) }, undefined,
+        async () => [{ baseId: "app_1", tableId: "tbl_1" }, { baseId: "app_2", tableId: "tbl_2" }]);
+      await controller.listCards({ cookieHeader, query: scope ? { scope } : {} });
+      expect(store.list).toHaveBeenCalledWith(expect.objectContaining({ scope: expected }));
+    });
+
+    it("shows an empty queue when none of the requested tables is the team's", async () => {
+      const { controller, store } = setup(meegleOnly, {}, undefined, removed);
+      expect(await controller.listCards({ cookieHeader, query: { scope: "app_1/tbl_1" } })).toEqual({ statusCode: 200, body: { ok: true,
+        data: { items: [], total: 0, counts: { pending: 0, reviewed: 0, accurate: 0, partial: 0, wrong: 0 } } } });
+      expect(store.list).not.toHaveBeenCalled();
+    });
   });
 
   it("validates list filters", async () => {

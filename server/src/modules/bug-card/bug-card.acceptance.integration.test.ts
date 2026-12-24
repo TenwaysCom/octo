@@ -32,6 +32,7 @@ run("Bug card / real PostgreSQL acceptance", () => {
   let store: PostgresBugCardStore;
   let controller: ReturnType<typeof createBugCardController>;
   const run1 = Date.now().toString(36);
+  let tables = [`acc-${run1}`, `queue-${run1}`].map((baseId) => ({ baseId, tableId: "tbl" }));
   const ticket = (name: string) => ({ baseId: `acc-${run1}`, tableId: "tbl", recordId: `${name}-${run1}` });
   const q = (t: { baseId: string; tableId: string }) => ({ baseId: t.baseId, tableId: t.tableId });
   /** The ticket as synced from Lark; a card can only be saved for a synced Bug. */
@@ -59,7 +60,7 @@ run("Bug card / real PostgreSQL acceptance", () => {
     await ensureBugCardSchema(db);
     store = new PostgresBugCardStore(db);
     // The other tests do not look at Meegle; the Dev Description test builds its own controller with a fake client.
-    controller = createBugCardController({ store, now: () => NOW, syncDevDescription: async () => ({ status: "skipped", reason: "no_workitem" }),
+    controller = createBugCardController({ store, now: () => NOW, ticketTables: async () => tables, syncDevDescription: async () => ({ status: "skipped", reason: "no_workitem" }),
       resolveSession: async (token) => (token && sessions[token]) as never ?? { ok: false, errorCode: "WEB_SESSION_REQUIRED", errorMessage: "请登录" } });
   }, 30_000);
   afterAll(async () => { await db?.destroy(); });
@@ -149,6 +150,21 @@ run("Bug card / real PostgreSQL acceptance", () => {
     expect(data(await save("s1", t, { expectedRevision: 2, content: content({ summary: "EU" }) })).changed).toBe(false);
   });
 
+  it("refuses a review from an old page once the card's table was removed from the team, and leaves the card open", async () => {
+    const t = ticket("revoked");
+    const cardId = data(await save("s1", t, { expectedRevision: 0, content: content() })).card.id;
+    const keep = tables;
+    tables = tables.filter((table) => table.baseId !== t.baseId);
+    try {
+      const refused = await review("dev", cardId, { revision: 1, verdict: "accurate" });
+      expect([refused.statusCode, errorOf(refused)]).toEqual([404, "BUG_CARD_NOT_FOUND"]);
+    } finally { tables = keep; }
+    const after = data(await load("dev", t));
+    expect(after.card.status).toBe("open");
+    expect(after.reviews).toEqual([]);
+    expect((await review("dev", cardId, { revision: 1, verdict: "accurate" })).statusCode).toBe(200);
+  });
+
   it("queue filters and counts follow the open/reviewed model (AC5)", async () => {
     const stat = { baseId: `queue-${run1}`, tableId: "tbl" };
     const mk = async (name: string, regions: string[], verdict?: "accurate" | "partial" | "wrong", tags: string[] = []) => {
@@ -198,7 +214,7 @@ run("Bug card / real PostgreSQL acceptance", () => {
       getWorkitemDetails: vi.fn(async () => [{ id: "w-dd", fields: { fields: [{ field_key: "dev_description", field_value: field.value }] } }]),
       updateWorkitem: vi.fn(async (_p: string, _t: string, _id: string, pairs: Array<{ fieldValue: string }>) => { field.value = pairs[0]!.fieldValue; return {}; }),
     };
-    const syncing = createBugCardController({ store, now: () => NOW, syncDevDescription: (input) => createDevDescriptionSync({
+    const syncing = createBugCardController({ store, now: () => NOW, ticketTables: async () => tables, syncDevDescription: (input) => createDevDescriptionSync({
       store, createClient: async () => client as never, fieldKeyForType: () => "dev_description", now: () => NOW }).syncTicket(input),
       resolveSession: async (token) => (token && sessions[token]) as never ?? { ok: false, errorCode: "WEB_SESSION_REQUIRED", errorMessage: "请登录" } });
     const put = (as: string, body: Record<string, unknown>) => syncing.saveCard({ cookieHeader: cookie(as), recordId: t.recordId,
