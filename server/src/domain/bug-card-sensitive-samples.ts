@@ -1,5 +1,5 @@
 /**
- * Shared test samples for the Bug card credential check (Issue #43).
+ * Shared test samples for the Bug card sensitive-content check (Issue #43).
  * Copy of octo-dsh-plugins `packages/contracts/src/bug-card.ts` (`bugCardSensitiveSamples`):
  * the plugin checks AI drafts with the same rules, so change both files together.
  */
@@ -26,6 +26,16 @@ export const bugCardSensitiveSamples = {
     ["secret_assignment", "access_token=abcdEFGH12345678"],
     ["secret_assignment", "密钥：abcdEFGH12345678"],
     ["connection_string", "redis://:s3cret@cache.eu:6379/0"],
+    ["customer_email", "客户邮箱：jan@example.com"],
+    ["customer_email", "客户的登录邮箱是 jan@example.com"],
+    ["customer_email", "{\"customer_email\": \"jan@example.com\"}"],
+    ["customer_email", "{\\\"customerEmail\\\":\\\"jan@example.com\\\"}"],
+    ["customer_email", "Customer's email: jan@example.com"],
+    ["customer_email", "收件人联系方式（jan@example.com）"],
+    ["customer_phone", "客户电话：+31 6 1234 5678"],
+    ["customer_phone", "客户手机号: 13800138000"],
+    ["customer_phone", "customer_phone = '0612345678'"],
+    ["customer_phone", "收货人联系电话：(020) 1234-5678"],
   ] as Array<[string, string]>,
   clean: [
     "查询 eu 库 sale_order id=2602，state=draft；password 字段未参与本次逻辑",
@@ -35,5 +45,14 @@ export const bugCardSensitiveSamples = {
     "{\"password\": \"\", \"login\": \"demo\"}",
     "password: null，reset_password=True",
     "令牌：已过期，需要重新登录",
+    "客户邮箱：已脱敏",
+    "客户邮箱：j***@example.com",
+    "客户电话：138****8000",
+    "系统从 noreply@example.com 发出通知邮件",
+    "客户收到系统邮箱 noreply@example.com 的邮件",
+    "res.partner 的 customer_email 字段为空",
+    "客户电话：2026-12-24 打过，未接通",
+    "客户邮箱没有同步，订单 S0123456789",
+    "联系人：Support，单号 WH/OUT/0123456789",
   ],
 };

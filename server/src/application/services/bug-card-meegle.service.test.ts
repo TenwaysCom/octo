@@ -26,11 +26,11 @@ describe("bug card workbench link", () => {
 const content = parseBugCardContent(sampleBugCard);
 const BUG_TYPE = "6932e40429d1cd8aac635c82";
 
-function fixture(options: { revision?: number; meegle?: Record<string, unknown> | null; field?: unknown; fields?: Record<string, unknown>; ticketLinks?: string[]; workitemCreatedAt?: string } = {}) {
+function fixture(options: { revision?: number; meegle?: Record<string, unknown> | null; field?: unknown; fields?: Record<string, unknown>; ticketLinks?: string[]; workitemCreatedAt?: string; content?: typeof content } = {}) {
   let card = {
     card: { id: "card-1", ticketNo: "TK-1", currentRevision: options.revision ?? 1,
       ...(options.meegle === null ? {} : { meegle: { projectKey: "p1", typeKey: "6932e40429d1cd8aac635c82", workitemId: "w1", ...options.meegle } }) },
-    current: { content, savedByName: "小王", savedAt: "2026-12-21T02:30:00.000Z" },
+    current: { content: options.content ?? content, savedByName: "小王", savedAt: "2026-12-21T02:30:00.000Z" },
   };
   const store = {
     getByTicket: vi.fn(async () => card),
@@ -131,6 +131,21 @@ describe("Dev Description sync", () => {
     client.getWorkitemDetails.mockResolvedValueOnce([{ id: "w1", fields: { dev_description: "研发笔记" } }]);
     expect((await sync.syncTicket({ ticket, masterUserId: "u1", force: true })).status).toBe("synced");
     expect(written(client)[0]!.fieldValue.startsWith("研发笔记\n\n")).toBe(true);
+  });
+
+  it.each([
+    ["an automatic sync", false, "密码：Hunter2Secret", "password_assignment", "Hunter2Secret"],
+    ["a manual retry of a card that was already written", true, "客户邮箱：jan@example.com", "customer_email", "jan@example.com"],
+  ])("does not send an older card with sensitive content on %s", async (_label, force, text, rule, secret) => {
+    const old = { ...content, symptom: { ...content.symptom, error: text } };
+    const { store, client, sync } = fixture({ content: old, ...(force ? { meegle: { syncStatus: "synced", syncedRevision: 1 } } : {}) });
+    const result = await sync.syncTicket({ ticket, masterUserId: "u1", force });
+    expect(result).toMatchObject({ status: "failed", errorCode: "BUG_CARD_SENSITIVE_CONTENT", error: expect.stringContaining(`问题现象 ${rule}`) });
+    expect(client.getWorkitemDetails).not.toHaveBeenCalled();
+    expect(client.updateWorkitem).not.toHaveBeenCalled();
+    expect(store.setMeegleSync).toHaveBeenCalledWith("card-1", expect.objectContaining({ workitemId: "w1" }),
+      { status: "failed", errorCode: "BUG_CARD_SENSITIVE_CONTENT", hits: [{ field: "symptom", rule }] }, expect.any(String));
+    expect(JSON.stringify([result, store.setMeegleSync.mock.calls])).not.toContain(secret);
   });
 
   it("writes only a higher revision, and writes again on a manual retry", async () => {

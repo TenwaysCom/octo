@@ -311,6 +311,9 @@ const SENSITIVE_RULES: Array<{ rule: string; pattern: RegExp }> = [
   { rule: "aws_access_key", pattern: /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/ },
   { rule: "github_token", pattern: /\b(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{20,}/ },
   { rule: "private_key_block", pattern: /-----BEGIN [A-Z ]*PRIVATE KEY-----/ },
+  // A labelled customer contact (Issue #43 AC2). An address without a customer label is usually a system account, so it passes; so does a masked one.
+  { rule: "customer_email", pattern: /(?:客户|顾客|买家|收件人|收货人|联系人|customer|client|buyer|recipient|consignee)(?:['’]?s\b)?(?:[\s._-]|的|登录|注册|联系|收货|付款|常用|login|contact|billing|shipping|account){0,4}(?:(?:电子)?(?:邮箱|邮件)(?:地址|账号)?|联系方式|e-?mail(?:[\s_-]?address)?)[\\"'”`*]{0,3}\s{0,10}(?:[:=：（(]|是|为|is\b)?\s{0,10}[\\"'“”`*<]{0,3}[\w.+%-]+@[\w-]+\.[a-z]/i },
+  { rule: "customer_phone", pattern: /(?:客户|顾客|买家|收件人|收货人|联系人|customer|client|buyer|recipient|consignee)(?:['’]?s\b)?(?:[\s._-]|的|登录|注册|联系|收货|付款|常用|login|contact|billing|shipping|account){0,4}(?:(?:手机|电话)(?:号码|号)?|联系方式|(?:tele|mobile[\s_-]?)?phone(?:[\s_-]?number)?|mobile(?:[\s_-]?number)?)[\\"'”`*]{0,3}\s{0,10}(?:[:=：（(]|是|为|is\b)?\s{0,10}[\\"'“”`*]{0,3}(?!\d{4}-\d{1,2}-\d{1,2}(?!\d))[+(]{0,2}\d(?:[ ().-]{0,3}\d){6,14}(?!\d)/i },
 ];
 
 /** Every string inside a field, however deeply nested (modules are objects and lists). */
@@ -321,7 +324,7 @@ function collectTexts(value: unknown): string[] {
   return [];
 }
 
-/** Rule-based check for credentials; it does not try to detect customer privacy data. */
+/** Rule-based check for credentials and labelled customer contacts; other personal data is left to the AI prompt and the person saving. */
 export function findBugCardSensitiveContent(content: BugCardContent): BugCardSensitiveHit[] {
   const hits: BugCardSensitiveHit[] = [];
   for (const [field, value] of Object.entries(content)) {
@@ -336,6 +339,6 @@ export function findBugCardSensitiveContent(content: BugCardContent): BugCardSen
 export function assertNoSensitiveContent(content: BugCardContent) {
   const hits = findBugCardSensitiveContent(content);
   if (hits.length) {
-    throw new BugCardError("BUG_CARD_SENSITIVE_CONTENT", "卡片内容疑似包含密码、连接串或 token，请脱敏后再保存。", { hits });
+    throw new BugCardError("BUG_CARD_SENSITIVE_CONTENT", "卡片内容疑似包含密码、密钥或客户联系方式，请删掉或脱敏后再保存。", { hits });
   }
 }

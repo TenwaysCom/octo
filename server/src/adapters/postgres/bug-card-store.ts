@@ -11,8 +11,9 @@ import {
   type BugCardStatus,
   type BugCardVerdict,
   type CreateBugCardReview,
+  type BugCardSensitiveHit,
 } from "../../domain/bug-card.js";
-import { bugCardSyncErrorText, toBugCardSyncErrorCode, type BugCardSyncErrorCode } from "../../domain/bug-card-sync-error.js";
+import { bugCardSyncErrorText, parseStoredSyncError, toStoredSyncError, type BugCardSyncErrorCode } from "../../domain/bug-card-sync-error.js";
 import { toMeegleWorkitemTypeKey } from "../../domain/meegle-workitem-types.js";
 import { readLarkTicketMeegleLinks } from "../../domain/lark-ticket-fields.js";
 
@@ -322,10 +323,10 @@ export class PostgresBugCardStore {
   }
 
   /** Stores the result of writing to `target`. Returns false, storing nothing, when the card has moved to another workitem. */
-  async setMeegleSync(cardId: string, target: BugCardMeegleTarget, result: { status: "synced"; revision: number } | { status: "failed"; errorCode: BugCardSyncErrorCode }, now: string): Promise<boolean> {
+  async setMeegleSync(cardId: string, target: BugCardMeegleTarget, result: { status: "synced"; revision: number } | { status: "failed"; errorCode: BugCardSyncErrorCode; hits?: readonly BugCardSensitiveHit[] }, now: string): Promise<boolean> {
     const updated = await this.database.updateTable("bug_cards").set(result.status === "synced"
       ? { meegle_sync_status: "synced", meegle_synced_revision: result.revision, meegle_sync_error: null, updated_at: now }
-      : { meegle_sync_status: "failed", meegle_sync_error: result.errorCode, updated_at: now })
+      : { meegle_sync_status: "failed", meegle_sync_error: toStoredSyncError(result.errorCode, result.hits), updated_at: now })
       .where("id", "=", cardId).where("meegle_project_key", "=", target.projectKey)
       .where("meegle_type_key", "=", target.typeKey).where("meegle_workitem_id", "=", target.workitemId)
       .returning("id").execute();
@@ -391,7 +392,7 @@ function parseTags(value: string): BugCardDeviationTag[] {
 }
 
 function toSummary(row: Selectable<DatabaseSchema["bug_cards"]>): BugCardSummary {
-  const syncErrorCode = row.meegle_sync_error ? toBugCardSyncErrorCode(row.meegle_sync_error) : undefined;
+  const syncError = row.meegle_sync_error ? parseStoredSyncError(row.meegle_sync_error) : undefined;
   const meegle = {
     ...(row.meegle_project_key ? { projectKey: row.meegle_project_key } : {}),
     ...(row.meegle_type_key ? { typeKey: row.meegle_type_key } : {}),
@@ -399,7 +400,7 @@ function toSummary(row: Selectable<DatabaseSchema["bug_cards"]>): BugCardSummary
     ...(row.meegle_link ? { link: row.meegle_link } : {}),
     ...(row.meegle_created_at ? { createdAt: row.meegle_created_at } : {}),
     ...(row.meegle_sync_status ? { syncStatus: row.meegle_sync_status } : {}),
-    ...(syncErrorCode ? { syncErrorCode, syncError: bugCardSyncErrorText(syncErrorCode) } : {}),
+    ...(syncError ? { syncErrorCode: syncError.code, syncError: bugCardSyncErrorText(syncError.code, syncError.hits) } : {}),
     ...(row.meegle_synced_revision !== null ? { syncedRevision: row.meegle_synced_revision } : {}),
   };
   return {

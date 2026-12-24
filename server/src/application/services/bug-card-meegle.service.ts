@@ -2,6 +2,7 @@ import { MeegleAPIError, type MeegleClient } from "../../adapters/meegle/meegle-
 import { richText } from "../../adapters/meegle/meegle-rich-text.js";
 import { PostgresBugCardStore, type BugCardMeegleTarget, type BugCardSummary } from "../../adapters/postgres/bug-card-store.js";
 import { bugCardSegmentStart, isOnlyBugCardSegment, renderBugCardSegment, replaceBugCardSegment } from "../../domain/bug-card-render.js";
+import { findBugCardSensitiveContent, type BugCardSensitiveHit } from "../../domain/bug-card.js";
 import { BugCardSyncError, bugCardSyncErrorText, type BugCardSyncErrorCode } from "../../domain/bug-card-sync-error.js";
 import { isMeegleProductionBugType, toMeegleWorkitemTypeKey } from "../../domain/meegle-workitem-types.js";
 import { logger } from "../../logger.js";
@@ -69,7 +70,8 @@ function linkedWorkitem(meegle: BugCardSummary["meegle"]): BugCardMeegleTarget |
     ? { projectKey: meegle.projectKey, typeKey: meegle.typeKey, workitemId: meegle.workitemId } : undefined;
 }
 
-const failedSync = (errorCode: BugCardSyncErrorCode) => ({ status: "failed" as const, errorCode, error: bugCardSyncErrorText(errorCode) });
+const failedSync = (errorCode: BugCardSyncErrorCode, hits: readonly BugCardSensitiveHit[] = []) =>
+  ({ status: "failed" as const, errorCode, error: bugCardSyncErrorText(errorCode, hits) });
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 /**
@@ -205,6 +207,9 @@ export function createDevDescriptionSync(deps: DevDescriptionSyncDeps = {}) {
           if (!input.force && meegle.syncStatus === "synced" && (meegle.syncedRevision ?? 0) >= revision) {
             return { status: "skipped" as const, reason: "up_to_date" as const };
           }
+          // Checked again here: the card may have been saved before a rule existed, and a retry would send it out.
+          const sensitive = findBugCardSensitiveContent(fresh.current.content);
+          if (sensitive.length) throw new BugCardSyncError("BUG_CARD_SENSITIVE_CONTENT", sensitive);
           const { projectKey, workitemId } = target;
           // Cards linked before this was fixed may hold the URL name.
           const typeKey = toMeegleWorkitemTypeKey(target.typeKey);
@@ -243,16 +248,17 @@ export function createDevDescriptionSync(deps: DevDescriptionSyncDeps = {}) {
           return stored ? { status: "synced" as const, revision } : "moved";
         } catch (error) {
           const errorCode = syncErrorCode(error, phase);
+          const hits = error instanceof BugCardSyncError ? error.hits : [];
           log.error({
-            actionRunId, cardId, recordId: input.ticket.recordId, errorCode, message: errorMessage(error),
+            actionRunId, cardId, recordId: input.ticket.recordId, errorCode, ...(hits.length ? { hits } : {}), message: errorMessage(error),
             statusCode: getErrorStatusCode(error), response: getErrorResponseSummary(error),
           }, "BUG_CARD_SYNC_FAILED");
           // Without a workitem there is nothing to mark as "未同步".
-          const stored = !target || await store.setMeegleSync(cardId, target, { status: "failed", errorCode }, now()).catch((storeError: unknown) => {
+          const stored = !target || await store.setMeegleSync(cardId, target, { status: "failed", errorCode, ...(hits.length ? { hits } : {}) }, now()).catch((storeError: unknown) => {
             log.error({ actionRunId, cardId, message: errorMessage(storeError) }, "BUG_CARD_SYNC_STATUS_FAILED");
             return true;
           });
-          return stored ? failedSync(errorCode) : "moved";
+          return stored ? failedSync(errorCode, hits) : "moved";
         }
       };
       return serialize(cardId, async () => {

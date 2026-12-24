@@ -180,6 +180,15 @@ describe("PostgresBugCardStore", () => {
     expect(await links({ "Details Description": bug }, null)).toEqual([]);
   });
 
+  it("keeps the field and rule that stopped a card from being sent", async () => {
+    const { store } = await setup();
+    const { detail } = await store.save(saveInput());
+    const target = { projectKey: "p", typeKey: "t", workitemId: "w" };
+    await store.linkMeegle(detail.card.id, { ...target, link: "l" }, "2026-12-16T02:00:00.000Z");
+    await store.setMeegleSync(detail.card.id, target, { status: "failed", errorCode: "BUG_CARD_SENSITIVE_CONTENT", hits: [{ field: "symptom", rule: "customer_email" }] }, "2026-12-16T03:00:00.000Z");
+    expect((await store.getByTicket(ticket))?.card.meegle).toMatchObject({ syncStatus: "failed", syncErrorCode: "BUG_CARD_SENSITIVE_CONTENT", syncError: expect.stringContaining("问题现象 customer_email") });
+  });
+
   it("does not show a raw error stored before error codes were used", async () => {
     const { db, store } = await setup();
     const { detail } = await store.save(saveInput());
