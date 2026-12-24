@@ -82,6 +82,7 @@ import {
   createWebGitHubPullRequestPreviewController,
   createWebMeeglePullRequestLinkController,
   createWebMeegleSprintHistoryController,
+  createWebMeegleDocumentLinksController,
   createWebMeegleWorkitemPreviewController,
   createWebPlatformDataController,
 } from "./modules/platform-data/platform-data.controller.js";
@@ -219,6 +220,7 @@ const platformDataService = new PlatformDataService(undefined, odooDevopsBranche
 const listWebPlatformDataController = createWebPlatformDataController({ service: platformDataService });
 const webRequesterProfileController = createWebRequesterProfileController();
 const listWebMeegleSprintHistoryController = createWebMeegleSprintHistoryController({ service: platformDataService });
+const getMeegleDocumentLinks = createWebMeegleDocumentLinksController({ service: platformDataService });
 const getWebMeegleWorkitemPreviewController = createWebMeegleWorkitemPreviewController({ service: platformDataService });
 const getWebGitHubPullRequestPreviewController = createWebGitHubPullRequestPreviewController({ service: platformDataService });
 const webMeeglePullRequestLinkController = createWebMeeglePullRequestLinkController({
@@ -459,6 +461,10 @@ app.get("/api/web/platform-data/meegle-workitems", async (req, res) => {
     kind: "meegle-workitems", cookieHeader: req.headers.cookie, query: req.query,
   });
   res.status(result.statusCode).json(result.body);
+});
+app.get("/api/web/platform-data/meegle-workitem-document-links", async (req, res) => {
+  const result = await getMeegleDocumentLinks({ cookieHeader: req.headers.cookie, query: req.query });
+  res.set("Cache-Control", "private, no-store").status(result.statusCode).json(result.body);
 });
 app.get("/api/web/platform-data/meegle-workitem-preview", async (req, res) => {
   const result = await getWebMeegleWorkitemPreviewController({ cookieHeader: req.headers.cookie, query: req.query });

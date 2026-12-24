@@ -8,6 +8,7 @@ import { resolveMeegleStoryFieldKey } from "./meegle-story-field-config.js";
 // Source ticket link populated by lark-base-workflow. Keep custom keys at this mapping boundary.
 const sourceTicket = "field_e8ad0a";
 const story = resolveMeegleStoryFieldKey("storySummary");
+const storyPrd = resolveMeegleStoryFieldKey("prd");
 const tech = resolveMeegleStoryFieldKey("techSummary");
 const techTask = "66700acbf297a8f821b4b860";
 
@@ -19,7 +20,7 @@ export function getMeeglePreviewFieldKeys(type: string): string[] {
 }
 
 const aliases = {
-  description: ["description", "descriptionText", "需求描述", "缺陷描述", "问题描述", "描述"],
+  description: ["description", "descriptionText", "Feature Description", "需求描述", "缺陷描述", "问题描述", "描述"],
   storySummary: [story, "storySummary", "需求概述", "需求摘要"],
   acceptanceCriteria: ["acceptanceCriteria", "acceptanceCriterion", "acceptanceStandards", "验收标准", "验收条件"],
   techSummary: [tech, "techSummary", "technicalSummary", "技术方案", "技术摘要"],
@@ -28,7 +29,8 @@ const aliases = {
   actualResult: ["actualResult", "actualResults", "actualBehavior", "实际结果"],
   system: ["system", "系统", "所属系统"],
   relevantSystem: ["relevantSystem", "相关系统"],
-  links: [sourceTicket, "requirementDocument", "prd", "prdLink", "需求文档", "需求文档链接"],
+  links: [sourceTicket],
+  prd: ["requirementDocument", "prd", "prdLink", "需求文档", "需求文档链接"],
 };
 type Field = keyof typeof aliases;
 const normalize = (key: string) => key.toLowerCase().replace(/[\s_-]+/g, "");
@@ -55,9 +57,10 @@ export function previewText(value: unknown): string {
     }).trim();
 }
 
-function indexFields(raw: Record<string, unknown>, metadata: Record<string, unknown>[]) {
+function indexFields(type: string, raw: Record<string, unknown>, metadata: Record<string, unknown>[]) {
   const values = new Map<string, unknown>();
   const links: string[] = [];
+  const documents: { source: "description" | "prd"; value: unknown }[] = [];
   const options = new Map<string, Map<string, string>>();
   const add = (key: string, value: unknown, names: unknown[]) => {
     const semantic = [key, ...names].map((name) => typeof name === "string" && semanticFields.get(normalize(name))).find(Boolean);
@@ -74,10 +77,13 @@ function indexFields(raw: Record<string, unknown>, metadata: Record<string, unkn
       if (semantic) options.set(semantic, byId);
     }
     values.set(key, value);
-    if (semantic === "links") links.push(richText(value));
+    if (semantic === "description") documents.push({ source: semantic, value });
+    if (type === "story" && (key === storyPrd || semantic === "prd")) documents.push({ source: "prd", value });
+    if (semantic === "links" || semantic === "prd") links.push(richText(value));
     else if (semantic) values.set(semantic, value);
   };
-  const labels = new Map(metadata.map((field) => [field.field_key ?? field.key, field]));
+  const labels = new Map(metadata.filter(field => field && (!field.work_item_type_key || field.work_item_type_key === type))
+    .map(field => [field.field_key ?? field.key, field]));
   function visit(container: unknown, depth = 0): void {
     if (depth > 3) return;
     if (Array.isArray(container)) {
@@ -92,18 +98,21 @@ function indexFields(raw: Record<string, unknown>, metadata: Record<string, unkn
     } else {
       for (const [key, value] of Object.entries(record(container) ?? {})) {
         if (key === "fields" || key === "work_item_fields") visit(value, depth + 1);
-        else add(key, value, [labels.get(key)?.field_name]);
+        else add(key, value, [labels.get(key)?.field_name, labels.get(key)?.field_alias, labels.get(key)?.name]);
       }
     }
   }
   visit(raw);
-  return { values, links, options };
+  return { values, links, options, documents };
+}
+
+export function documentFields(item: MeegleWorkitem) {
+  // Link extraction only needs keys and aliases in the work item, not project field permissions.
+  return indexFields(item.type, item.fields, []).documents;
 }
 
 export function projectMeegleFields(type: string, payload?: MeegleWorkitem, metadata: Record<string, unknown>[] = []) {
-  const { values, links, options } = indexFields(payload?.fields ?? {}, metadata.filter(
-    (field) => field && (!field.work_item_type_key || field.work_item_type_key === type),
-  ));
+  const { values, links, options } = indexFields(type, payload?.fields ?? {}, metadata);
   const systemLabels = previewSystemLabels(type, values, options);
   const regions = [...new Set(systemLabels.flatMap((label) => {
     const normalized = label.toLowerCase().replace(/欧盟/g, " eu ").replace(/英国/g, " uk ").replace(/美国/g, " us ");

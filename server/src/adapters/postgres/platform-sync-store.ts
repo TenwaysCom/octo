@@ -84,6 +84,7 @@ export interface PlatformSyncStore {
   listLarkTicketShadowSummaryCandidates(input: { olderThan: string; limit: number }): Promise<LarkBaseTicketSyncItem[]>;
   getLarkTicketShadowSummaryWatermark(input: { olderThan: string }): Promise<LarkTicketShadowSummaryWatermark>;
   findLarkBaseTicketByRecordId(recordId: string): Promise<LarkBaseTicketSyncRef | undefined>;
+  hasMeegleWorkitem(ref: MeegleWorkitemSyncRef): Promise<boolean>;
   getMeegleWorkitemsForCleaning(refs: MeegleWorkitemSyncRef[]): Promise<MeegleWorkitemSyncItem[]>;
   getGitHubPullRequestsForCleaning(refs: GitHubPullRequestSyncRef[]): Promise<GitHubPullRequestSyncItem[]>;
   getLarkBaseTicketsForCleaning(refs: LarkBaseTicketSyncRef[]): Promise<LarkBaseTicketSyncItem[]>;
@@ -782,6 +783,16 @@ export class PostgresPlatformSyncStore implements PlatformSyncStore {
       .execute();
     if (rows.length !== 1) return undefined;
     return { baseId: rows[0].base_id, tableId: rows[0].table_id, recordId: rows[0].record_id };
+  }
+
+  async hasMeegleWorkitem(ref: MeegleWorkitemSyncRef): Promise<boolean> {
+    const row = await this.db.selectFrom("meegle_workitem_syncs")
+      .select("work_item_id")
+      .where("project_key", "=", ref.projectKey)
+      .where("work_item_type_key", "=", ref.workItemTypeKey)
+      .where("work_item_id", "=", ref.workItemId)
+      .executeTakeFirst();
+    return !!row;
   }
 
   async getMeegleWorkitemsForCleaning(refs: MeegleWorkitemSyncRef[]): Promise<MeegleWorkitemSyncItem[]> {
