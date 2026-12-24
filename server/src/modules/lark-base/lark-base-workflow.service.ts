@@ -742,19 +742,9 @@ export async function executeLarkBaseWorkflow(
     );
   }
 
-  // Issue #43: a bug card never blocks creation. If the ticket already has one, it is linked to the new Production Bug below.
+  // Issue #43: a bug card never blocks creation. If the ticket has one, it is linked to the new Production Bug below.
   const ticketRef = { baseId, tableId, recordId: request.recordId };
   const bugCardStore = deps.bugCardStore ?? new PostgresBugCardStore();
-  let existingBugCard: Awaited<ReturnType<typeof bugCardStore.getByTicket>>;
-  try {
-    existingBugCard = await bugCardStore.getByTicket(ticketRef);
-  } catch (error) {
-    workflowLogger.warn({
-      actionRunId: request.actionRunId,
-      recordId: request.recordId,
-      message: error instanceof Error ? error.message : String(error),
-    }, "BUG_CARD_LOOKUP_FAILED");
-  }
 
   const sourceContext: WorkflowSourceContext = {
     larkBaseRecordUrl: larkApiBaseUrl
@@ -864,11 +854,24 @@ export async function executeLarkBaseWorkflow(
     if (isProductionBug && !productionBug) productionBug = { workitemId, meegleLink, typeKey: mapping.workitemTypeKey };
   }
 
-  // Link the card as soon as the Production Bug exists, even if the Lark write-back fails later.
-  if (productionBug && existingBugCard) {
+  /** Links the ticket's card, looked up now, to the new Production Bug. Returns false when there is no card to link yet. */
+  const linkBugCard = async (): Promise<boolean> => {
+    if (!productionBug) return true;
+    let card: Awaited<ReturnType<typeof bugCardStore.getByTicket>>;
+    try {
+      card = await bugCardStore.getByTicket(ticketRef);
+    } catch (error) {
+      workflowLogger.warn({
+        actionRunId: request.actionRunId,
+        recordId: request.recordId,
+        message: error instanceof Error ? error.message : String(error),
+      }, "BUG_CARD_LOOKUP_FAILED");
+      return false;
+    }
+    if (!card) return false;
     const now = (deps.now ?? (() => new Date().toISOString()))();
     try {
-      await bugCardStore.linkMeegle(existingBugCard.card.id, {
+      await bugCardStore.linkMeegle(card.card.id, {
         projectKey, typeKey: productionBug.typeKey, workitemId: productionBug.workitemId, link: productionBug.meegleLink,
         createdAt: now,
       }, now);
@@ -882,7 +885,10 @@ export async function executeLarkBaseWorkflow(
         message: error instanceof Error ? error.message : String(error),
       }, "BUG_CARD_LINK_FAILED");
     }
-  }
+    return true;
+  };
+  // Link the card as soon as the Production Bug exists, even if the Lark write-back fails later.
+  const bugCardHandled = await linkBugCard();
 
   const meegleLinks = workitems.map((w) => w.meegleLink).join("\n");
   workflowLogger.info({
@@ -923,6 +929,9 @@ export async function executeLarkBaseWorkflow(
         actionRunId: request.actionRunId,
       }),
     );
+  } finally {
+    // The first card may have been saved while the link was being written back.
+    if (!bugCardHandled) await linkBugCard();
   }
 
   const primaryWorkitemId = workitems[0]?.workitemId ?? "";
