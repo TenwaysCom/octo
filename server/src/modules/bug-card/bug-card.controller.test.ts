@@ -208,6 +208,14 @@ describe("bug card controller", () => {
     expect(store.save).not.toHaveBeenCalled();
   });
 
+  it.each(["密码：Hunter2Secret", '{"password": "Hunter2Secret"}'])("refuses %s on save without repeating the value", async (error) => {
+    const { controller, store } = setup();
+    const result = await controller.saveCard({ cookieHeader, recordId: "rec_1", body: { ...saveBody, content: { ...content, symptom: { ...content.symptom, error } } } });
+    expect(result).toMatchObject({ statusCode: 422, body: { error: { details: { hits: [{ field: "symptom", rule: "password_assignment" }] } } } });
+    expect(JSON.stringify(result)).not.toContain("Hunter2Secret");
+    expect(store.save).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["BUG_CARD_REVISION_CONFLICT", 409], ["BUG_CARD_SELF_REVIEW_FORBIDDEN", 403], ["BUG_CARD_REVISION_STALE", 409],
     ["BUG_CARD_NOT_FOUND", 404],

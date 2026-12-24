@@ -300,9 +300,10 @@ function stableStringify(value: unknown): string {
 export interface BugCardSensitiveHit { field: string; rule: string }
 
 const SENSITIVE_RULES: Array<{ rule: string; pattern: RegExp }> = [
-  { rule: "connection_string", pattern: /\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|amqp|mssql):\/\/[^\s:/@]+:[^\s@]+@/i },
-  { rule: "password_assignment", pattern: /\b(?:password|passwd|pwd|密码)\s*[:=：]\s*\S+/i },
-  { rule: "secret_assignment", pattern: /\b(?:secret|client_secret|api[_-]?key|access[_-]?key|private[_-]?key|token)\s*[:=：]\s*["']?[A-Za-z0-9_\-./+]{8,}/i },
+  { rule: "connection_string", pattern: /\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|amqp|mssql):\/\/[^\s:/@]*:[^\s@]+@/i },
+  // Labels may be Chinese (no \b there), prefixed (DB_PASSWORD) or quoted (JSON). After a Chinese label only an ASCII value counts, so “忘记密码：无法登录” and numbered steps pass.
+  { rule: "password_assignment", pattern: /(?:(?:password|passwd|pwd)[\\"'”`*]{0,3}\s*[:=：]\s*[\\"'“”`*]{0,3}[ \t]*|(?:密码|口令)[\\"'”`*]{0,3}\s*[:=：]\s*[\\"'“”`*]{0,3}[ \t]*(?=[!-~])(?!(?:\d+[.)、]|-)(?:\s|[^\x00-\x7F])))(?!(?:true|false|none|null|undefined)\b)[^\s\\"'“”`*,;，；}]/i },
+  { rule: "secret_assignment", pattern: /(?:secret(?:[_-]?key)?|api[_-]?key|access[_-]?key|private[_-]?key|token|密钥|令牌)[\\"'”`*]{0,3}\s*[:=：]\s*[\\"'“”`*]{0,3}[ \t]*[A-Za-z0-9_\-./+]{8,}/i },
   { rule: "bearer_token", pattern: /\bBearer\s+[A-Za-z0-9_\-.=]{16,}/ },
   { rule: "jwt", pattern: /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/ },
   { rule: "aws_access_key", pattern: /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/ },

@@ -131,8 +131,8 @@ describe("bug card domain (content v2)", () => {
     expect(hits.map((hit) => hit.field)).toEqual(expect.arrayContaining(["symptom", "codeLocations"]));
   });
 
-  it("does not flag ordinary diagnostic text", () => {
-    expect(findBugCardSensitiveContent(parseBugCardContent(bugCardWith((c) => { c.facts[0]!.result = bugCardSensitiveSamples.clean[0]!; })))).toEqual([]);
+  it.each(bugCardSensitiveSamples.clean)("does not flag ordinary diagnostic text: %s", (text) => {
+    expect(findBugCardSensitiveContent(parseBugCardContent(bugCardWith((c) => { c.facts[0]!.result = text; })))).toEqual([]);
   });
 
   it("accepts one or many base/table scopes and rejects malformed ones (Q8)", () => {
