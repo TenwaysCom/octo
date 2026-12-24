@@ -117,6 +117,11 @@ export class PostgresBugCardStore {
   private transaction<T>(work: (db: Kysely<DatabaseSchema>) => Promise<T>): Promise<T> {
     return this.database.isTransaction ? work(this.database) : this.database.transaction().execute(work);
   }
+  /** Reads that take several queries all see the data as it was at the first one. */
+  private snapshot<T>(work: (db: Kysely<DatabaseSchema>) => Promise<T>): Promise<T> {
+    return this.database.isTransaction ? work(this.database)
+      : this.database.transaction().setIsolationLevel("repeatable read").setAccessMode("read only").execute(work);
+  }
 
   async getByTicket(ticket: BugCardTicketRef): Promise<BugCardDetail | undefined> {
     const row = await this.database.selectFrom("bug_cards").selectAll()
@@ -252,18 +257,19 @@ export class PostgresBugCardStore {
 
   /** Review queue. Filtering happens in memory: the card volume is a few hundred per month. */
   async list(query: BugCardListQuery): Promise<BugCardListResult> {
-    let cardQuery = this.database.selectFrom("bug_cards").selectAll();
-    if (query.reviewStatus === "pending") cardQuery = cardQuery.where("status", "=", "open");
-    if (query.reviewStatus === "reviewed") cardQuery = cardQuery.where("status", "=", "reviewed");
-    if (query.scope) {
-      const tables = query.scope.map((value) => value.split("/") as [string, string]);
-      cardQuery = cardQuery.where((eb) => eb.or(tables.map(([baseId, tableId]) =>
-        eb.and([eb("base_id", "=", baseId), eb("table_id", "=", tableId)]))));
-    }
-    const cards = await cardQuery.execute();
+    const enriched = await this.snapshot(async (db) => {
+      let cardQuery = db.selectFrom("bug_cards").selectAll();
+      if (query.reviewStatus === "pending") cardQuery = cardQuery.where("status", "=", "open");
+      if (query.reviewStatus === "reviewed") cardQuery = cardQuery.where("status", "=", "reviewed");
+      if (query.scope) {
+        const tables = query.scope.map((value) => value.split("/") as [string, string]);
+        cardQuery = cardQuery.where((eb) => eb.or(tables.map(([baseId, tableId]) =>
+          eb.and([eb("base_id", "=", baseId), eb("table_id", "=", tableId)]))));
+      }
+      const cards = await cardQuery.execute();
+      return cards.length ? await this.enrich(db, cards) : [];
+    });
     const counts: BugCardListResult["counts"] = { pending: 0, reviewed: 0, accurate: 0, partial: 0, wrong: 0 };
-    if (!cards.length) return { items: [], total: 0, counts };
-    const enriched = await this.enrich(this.database, cards);
     const from = query.from ? Date.parse(query.from) : undefined;
     const to = query.to ? Date.parse(query.to) : undefined;
     const filtered = enriched.filter((item) => {

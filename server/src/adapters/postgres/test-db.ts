@@ -39,6 +39,10 @@ export async function createTestPostgresDatabase() {
   });
   const adapter = memoryDb.adapters.createPg();
   const pool = new adapter.Pool();
+  // pg-mem cannot parse isolation levels; the snapshot itself is covered by the real PostgreSQL integration tests.
+  const runQuery = pool.query.bind(pool);
+  pool.query = (query: unknown, ...rest: unknown[]) =>
+    runQuery(typeof query === "string" ? query.replace(/^start transaction isolation level .+/i, "start transaction") : query, ...rest);
   const db = new Kysely<DatabaseSchema>({
     dialect: new PostgresDialect({
       pool,

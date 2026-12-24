@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { sql, type Kysely } from "kysely";
+import { sql, type Kysely, type KyselyPlugin } from "kysely";
 import { createPostgresDatabase, ensureBugCardSchema, ensurePostgresSchema } from "./database.js";
 import type { DatabaseSchema } from "./schema.js";
 import { PostgresBugCardStore } from "./bug-card-store.js";
@@ -120,6 +120,39 @@ run("Bug card / isolated PostgreSQL integration", () => {
         expect(conflicts(await together(requests))).toEqual([expect.objectContaining({ code: "BUG_CARD_ACTION_RUN_CONFLICT", statusCode: 409 })]);
       }
       expect(await db.selectFrom("bug_card_reviews").select("id").where("card_id", "in", [b, c]).execute()).toHaveLength(2);
+    } finally {
+      await db.deleteFrom("bug_cards").where("base_id", "=", baseId).execute();
+    }
+  });
+
+  it("counts a card reviewed while the list is being read as pending or reviewed, never both", async () => {
+    const store = new PostgresBugCardStore(db);
+    const baseId = `snap-${randomUUID().slice(0, 8)}`;
+    const content = parseBugCardContent(sampleBugCard);
+    const now = "2031-03-10T04:00:00.000Z";
+    const query = { reviewStatus: "all" as const, scope: [`${baseId}/table`], offset: 0, limit: 10 };
+    try {
+      const cardId = (await store.save({ ticket: { baseId, tableId: "table", recordId: randomUUID() }, expectedRevision: 0, content,
+        contentHash: hashBugCardContent(content), actor: { id: "support", name: "Support" }, now })).detail.card.id;
+      // Someone else's review is committed right after the list's first query has read the cards.
+      let reviewed = false;
+      const reviewAfterFirstQuery: KyselyPlugin = {
+        transformQuery: ({ node }) => node,
+        transformResult: async ({ result }) => {
+          if (!reviewed) {
+            reviewed = true;
+            await store.addReview(cardId, { revision: 1, verdict: "accurate", deviationTags: [], actionRunId: randomUUID() }, { id: "dev", name: "Dev" }, now);
+          }
+          return result;
+        },
+      };
+      const during = await new PostgresBugCardStore(db.withPlugin(reviewAfterFirstQuery)).list(query);
+      expect(reviewed).toBe(true);
+      expect(during.counts).toMatchObject({ pending: 1, reviewed: 0, accurate: 0 });
+      expect(during.items[0]).not.toHaveProperty("latestReview");
+      const after = await store.list(query);
+      expect(after.counts).toMatchObject({ pending: 0, reviewed: 1, accurate: 1 });
+      expect(after.items[0]?.latestReview?.verdict).toBe("accurate");
     } finally {
       await db.deleteFrom("bug_cards").where("base_id", "=", baseId).execute();
     }
