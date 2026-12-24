@@ -66,6 +66,9 @@ function createStore(): PlatformSyncStore & {
     async upsertLarkBaseTicketAi() { return false; },
     async findLarkBaseTicketByRecordId() { return undefined; },
     async findGitHubPullRequest() { return undefined; },
+    async hasMeegleWorkitem(ref: { workItemId: string; workItemTypeKey: string }) {
+      return store.meegle.some(({ workitem }) => workitem.id === ref.workItemId && workitem.type === ref.workItemTypeKey);
+    },
     async getMeegleWorkitemsForCleaning(refs: Array<{ workItemId: string }>) {
       return store.meegle
         .filter(({ workitem }) => refs.some((ref) => ref.workItemId === workitem.id))

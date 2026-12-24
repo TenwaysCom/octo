@@ -15,13 +15,13 @@ export interface MeeglePreviewQuery extends MeegleWorkitemSyncRef {
   tickets: boolean;
   documents: boolean;
 }
-type PreviewClient = Pick<MeegleClient, "getWorkitemDetails" | "getFields" | "getCommentPage">;
+type PreviewClient = Pick<MeegleClient, "getWorkitemDetails" | "getFields" | "getCommentPage" | "getCommentSourcePage">;
 export interface MeeglePreviewDeps {
   clientFor?: (masterUserId: string) => Promise<PreviewClient | undefined>;
   readRelated?: typeof readMeegleRelated;
 }
 
-async function clientFor(masterUserId: string) {
+export async function clientFor(masterUserId: string) {
   const user = await getResolvedUserStore().getById(masterUserId);
   if (!user?.meegleUserKey || !user.meegleBaseUrl) return undefined;
   return createMeegleClient(

@@ -4,7 +4,7 @@
  * Creates MeegleClient instances from stored credentials
  */
 
-import { MeegleClient } from "../../adapters/meegle/meegle-client.js";
+import { MeegleAuthenticationError, MeegleClient } from "../../adapters/meegle/meegle-client.js";
 import type { MeegleTokenStore } from "../../adapters/meegle/token-store.js";
 import { getSharedMeegleTokenStore } from "../../adapters/postgres/meegle-token-store.js";
 
@@ -37,7 +37,7 @@ export async function createMeegleClient(
   });
 
   if (!storedToken?.userToken) {
-    throw new Error(
+    throw new MeegleAuthenticationError(
       `No valid Meegle token found for user ${masterUserId} at ${baseUrl}`,
     );
   }

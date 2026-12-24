@@ -1,5 +1,7 @@
 # Platform Data Tasks
 
+- [Meegle 关联文档只读查询](2026-12-23-meegle-document-links.md) — in_progress，DSH #66 本地联调通过，待真实账号验收。
+
 - [审批同步与跨单据只读查询](2026-12-17-lark-approval-integration.md) — in_progress，r4 支持群链接详情与工作台本地联调通过，待真实环境验收。r4 未部署。
 
 - [Meegle 单项引用资料](2026-12-17-meegle-workitem-preview.md) — done，DSH 按需引用工作项详情已做本地验证，未部署。

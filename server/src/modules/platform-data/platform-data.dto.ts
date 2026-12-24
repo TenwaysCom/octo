@@ -198,6 +198,23 @@ export const meegleWorkitemPreviewQuerySchema = meegleWorkitemRefSchema.extend({
   documents: includeSource,
 }).strict();
 
+export const meegleDocumentQuerySchema = meegleWorkitemPreviewQuerySchema
+  .omit({ comments: true, tickets: true, documents: true })
+  .extend({ mode: z.enum(["access", "scan"]) }).strict();
+
+export const meegleDocumentResponseSchema = z.union([
+  meegleWorkitemRefSchema.extend({ mode: z.literal("access") }).strict(),
+  meegleWorkitemRefSchema.extend({
+    mode: z.literal("scan"),
+    partial: z.boolean(),
+    truncated: z.literal(true).optional(),
+    links: z.array(z.object({
+      url: z.string().url().max(4096), label: z.string().max(160),
+      sources: z.array(z.enum(["description", "prd", "comment"])).min(1).max(3),
+    })).max(50),
+  }).strict(),
+]);
+
 export const meegleWorkitemPreviewResponseSchema = meegleWorkitemSchema.extend({
   githubPullRequests: z.array(meegleWorkitemSchema.shape.githubPullRequests.element.omit({ odooShBuilds: true })),
   detail: z.object({
