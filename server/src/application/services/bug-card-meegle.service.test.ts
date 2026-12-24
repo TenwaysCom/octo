@@ -23,7 +23,7 @@ describe("bug card workbench link", () => {
 const content = parseBugCardContent(sampleBugCard);
 const BUG_TYPE = "6932e40429d1cd8aac635c82";
 
-function fixture(options: { revision?: number; meegle?: Record<string, unknown> | null; field?: unknown; fields?: Record<string, unknown>; ticketLinks?: string[] } = {}) {
+function fixture(options: { revision?: number; meegle?: Record<string, unknown> | null; field?: unknown; fields?: Record<string, unknown>; ticketLinks?: string[]; workitemCreatedAt?: string } = {}) {
   let card = {
     card: { id: "card-1", ticketNo: "TK-1", currentRevision: options.revision ?? 1,
       ...(options.meegle === null ? {} : { meegle: { projectKey: "p1", typeKey: "6932e40429d1cd8aac635c82", workitemId: "w1", ...options.meegle } }) },
@@ -37,9 +37,10 @@ function fixture(options: { revision?: number; meegle?: Record<string, unknown> 
       card = { ...card, card: { ...card.card, meegle: { ...link } } } as typeof card;
     }),
     setMeegleSync: vi.fn(async () => undefined),
+    setMeegleCreatedAt: vi.fn(async () => undefined),
   };
   const client = {
-    getWorkitemDetails: vi.fn(async () => [{ id: "w1", fields: options.fields ?? { fields: [{ field_key: "dev_description", field_value: "field" in options ? options.field : "" }] } }]),
+    getWorkitemDetails: vi.fn(async () => [{ id: "w1", ...(options.workitemCreatedAt ? { createdAt: options.workitemCreatedAt } : {}), fields: options.fields ?? { fields: [{ field_key: "dev_description", field_value: "field" in options ? options.field : "" }] } }]),
     updateWorkitem: vi.fn(async () => ({ confirmed: true })),
   };
   const sync = createDevDescriptionSync({ store: store as never, createClient: async () => client as never, fieldKeyForType: () => "dev_description", now: () => "2026-12-21T03:00:00.000Z" });
@@ -209,6 +210,34 @@ describe("Dev Description sync", () => {
     expect(store.linkMeegle).toHaveBeenCalledWith("card-1",
       expect.objectContaining({ workitemId: "77", link: `https://meegle.example/p9/${BUG_TYPE}/detail/77` }), expect.any(String));
     expect(client.updateWorkitem).toHaveBeenCalledWith("p9", BUG_TYPE, "77", expect.any(Array));
+  });
+
+  it("records when Meegle created the workitem, not when the card was linked", async () => {
+    const { store, sync } = fixture({ meegle: null, ticketLinks: ["https://meegle.example/p9/production_bug/detail/77"], workitemCreatedAt: "2026-12-16T16:30:00.000Z" });
+    expect((await sync.syncTicket({ ticket, masterUserId: "u1" })).status).toBe("synced");
+    expect((store.linkMeegle.mock.calls[0]![1] as { createdAt?: string }).createdAt).toBeUndefined();
+    expect(store.setMeegleCreatedAt).toHaveBeenCalledWith("card-1", "77", "2026-12-16T16:30:00.000Z");
+  });
+
+  it("corrects a date recorded wrongly before, and leaves a right one alone", async () => {
+    const wrong = fixture({ meegle: { createdAt: "2026-12-21T03:00:00.000Z" }, workitemCreatedAt: "2026-12-16T16:30:00.000Z" });
+    await wrong.sync.syncTicket({ ticket, masterUserId: "u1" });
+    expect(wrong.store.setMeegleCreatedAt).toHaveBeenCalledWith("card-1", "w1", "2026-12-16T16:30:00.000Z");
+    const right = fixture({ meegle: { createdAt: "2026-12-16T16:30:00.000Z" }, workitemCreatedAt: "2026-12-16T16:30:00.000Z" });
+    await right.sync.syncTicket({ ticket, masterUserId: "u1" });
+    expect(right.store.setMeegleCreatedAt).not.toHaveBeenCalled();
+  });
+
+  it.each([["missing", undefined], ["unreadable", "昨天"]])("still writes the card when the creation time is %s", async (_label, workitemCreatedAt) => {
+    const { store, sync } = fixture({ ...(workitemCreatedAt ? { workitemCreatedAt } : {}) });
+    expect((await sync.syncTicket({ ticket, masterUserId: "u1" })).status).toBe("synced");
+    expect(store.setMeegleCreatedAt).not.toHaveBeenCalled();
+  });
+
+  it("still writes the card when the creation time cannot be stored", async () => {
+    const { store, sync } = fixture({ workitemCreatedAt: "2026-12-16T16:30:00.000Z" });
+    store.setMeegleCreatedAt.mockRejectedValueOnce(new Error("db"));
+    expect((await sync.syncTicket({ ticket, masterUserId: "u1" })).status).toBe("synced");
   });
 
   it("uses the type id for a card linked earlier under the URL name", async () => {

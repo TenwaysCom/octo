@@ -33,7 +33,7 @@ export type DevDescriptionSyncResult =
   | { status: "skipped"; reason: "no_card" | "no_workitem" | "up_to_date" }
   | { status: "failed"; error: string; revision?: number };
 
-type SyncStore = Pick<PostgresBugCardStore, "getByTicket" | "setMeegleSync" | "linkMeegle" | "findTicketMeegleLinks" | "findTicketPriority">;
+type SyncStore = Pick<PostgresBugCardStore, "getByTicket" | "setMeegleSync" | "setMeegleCreatedAt" | "linkMeegle" | "findTicketMeegleLinks" | "findTicketPriority">;
 type SyncClient = Pick<MeegleClient, "getWorkitemDetails" | "updateWorkitem">;
 
 export interface DevDescriptionSyncDeps {
@@ -155,7 +155,7 @@ export function createDevDescriptionSync(deps: DevDescriptionSyncDeps = {}) {
               .find((item) => item.typeKey && isMeegleProductionBugType(item.typeKey));
             if (!bug?.projectKey || !bug.typeKey || !bug.workitemId) return { status: "skipped" as const, reason: "no_workitem" as const };
             await store.linkMeegle(cardId, {
-              projectKey: bug.projectKey, typeKey: toMeegleWorkitemTypeKey(bug.typeKey), workitemId: bug.workitemId, link: bug.link, createdAt: now(),
+              projectKey: bug.projectKey, typeKey: toMeegleWorkitemTypeKey(bug.typeKey), workitemId: bug.workitemId, link: bug.link,
             }, now());
             detail = await store.getByTicket(input.ticket) ?? detail;
           }
@@ -173,12 +173,20 @@ export function createDevDescriptionSync(deps: DevDescriptionSyncDeps = {}) {
           const fieldKey = fieldKeyFor(typeKey);
           if (!fieldKey) throw new Error("没有配置 Dev Description 字段（devDescriptionField 或 MEEGLE_DEV_DESCRIPTION_FIELD_KEY）。");
           const client = await createClient(input.masterUserId);
-          const readField = async () => {
+          const readWorkitem = async () => {
             const [workitem] = await client.getWorkitemDetails(projectKey, typeKey, [workitemId]);
             if (!workitem) throw new Error("在 Meegle 找不到这个工作项。");
-            return findFieldValue(workitem.fields, fieldKey);
+            return workitem;
           };
-          const developersText = readFieldText(await readField());
+          const workitem = await readWorkitem();
+          // The review queue is dated by the workitem. A missing date is no reason not to write the card.
+          const createdAt = workitem.createdAt && !Number.isNaN(Date.parse(workitem.createdAt)) ? new Date(workitem.createdAt).toISOString() : undefined;
+          if (createdAt && createdAt !== meegle.createdAt) {
+            await store.setMeegleCreatedAt(cardId, workitemId, createdAt).catch((error: unknown) => {
+              syncLogger.warn({ cardId, message: error instanceof Error ? error.message : String(error) }, "BUG_CARD_CREATED_AT_FAILED");
+            });
+          }
+          const developersText = readFieldText(findFieldValue(workitem.fields, fieldKey));
           const priority = await store.findTicketPriority(input.ticket);
           const segment = renderBugCardSegment({
             content: fresh.current.content, revision, ...(fresh.card.ticketNo ? { ticketNo: fresh.card.ticketNo } : {}), ...(priority ? { priority } : {}),
@@ -188,7 +196,7 @@ export function createDevDescriptionSync(deps: DevDescriptionSyncDeps = {}) {
           const text = replaceBugCardSegment(developersText, segment);
           const { confirmed } = await client.updateWorkitem(projectKey, typeKey, workitemId, [{ fieldKey, fieldValue: toDevDescriptionFieldValue(text) }]);
           // Without an explicit success code, only this revision's marker in the field proves that it was written.
-          if (!confirmed && !JSON.stringify(await readField() ?? "").includes(bugCardSegmentStart(revision))) {
+          if (!confirmed && !JSON.stringify(findFieldValue((await readWorkitem()).fields, fieldKey) ?? "").includes(bugCardSegmentStart(revision))) {
             throw new Error("Meegle 没有确认写入成功，Dev Description 里也没有读到这一版卡片。请稍后重试。");
           }
           await store.setMeegleSync(cardId, { status: "synced", revision }, now());

@@ -180,6 +180,23 @@ describe("PostgresBugCardStore", () => {
     expect(await links({ "Details Description": bug }, null)).toEqual([]);
   });
 
+  it("dates a card by its workitem in Beijing days, and by the card itself while that is unknown", async () => {
+    const { store } = await setup();
+    const { detail } = await store.save(saveInput({ now: "2026-12-20T01:00:00.000Z" }));
+    const link = { projectKey: "p", typeKey: "bug", workitemId: "wi_1", link: "https://meegle/wi_1" };
+    await store.linkMeegle(detail.card.id, link, "2026-12-21T01:00:00.000Z");
+    const day = async (date: string) => (await store.list({ reviewStatus: "all", offset: 0, limit: 50,
+      from: `${date}T00:00:00+08:00`, to: new Date(Date.parse(`${date}T00:00:00+08:00`) + 86_400_000).toISOString() })).total;
+    expect((await store.getByTicket(ticket))?.card.meegle?.createdAt).toBeUndefined();
+    expect([await day("2026-12-20"), await day("2026-12-21")]).toEqual([1, 0]);
+    // 00:30 on the 17th in Beijing, still the 16th in UTC.
+    await store.setMeegleCreatedAt(detail.card.id, "wi_1", "2026-12-16T16:30:00.000Z");
+    expect([await day("2026-12-16"), await day("2026-12-17"), await day("2026-12-20")]).toEqual([0, 1, 0]);
+    // A late answer for another workitem changes nothing.
+    await store.setMeegleCreatedAt(detail.card.id, "wi_old", "2026-12-01T00:00:00.000Z");
+    expect((await store.getByTicket(ticket))?.card.meegle?.createdAt).toBe("2026-12-16T16:30:00.000Z");
+  });
+
   it("links the Meegle workitem without changing the review status", async () => {
     const { store } = await setup();
     const { detail } = await store.save(saveInput());

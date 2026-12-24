@@ -21,7 +21,8 @@ export interface BugCardMeegleLink {
   typeKey: string;
   workitemId: string;
   link: string;
-  createdAt: string;
+  /** When Meegle created the workitem; left out while unknown, and the card's own date is used instead. */
+  createdAt?: string;
   /** Set when Meegle already carries this revision of the card. */
   syncedRevision?: number;
 }
@@ -277,10 +278,16 @@ export class PostgresBugCardStore {
     if (!card) throw new BugCardError("BUG_CARD_NOT_FOUND", "卡片不存在。");
     await this.database.updateTable("bug_cards").set({
       meegle_project_key: meegle.projectKey, meegle_type_key: meegle.typeKey, meegle_workitem_id: meegle.workitemId,
-      meegle_link: meegle.link, meegle_created_at: meegle.createdAt,
+      meegle_link: meegle.link, meegle_created_at: meegle.createdAt ?? null,
       ...(meegle.syncedRevision !== undefined ? { meegle_sync_status: "synced" as const, meegle_synced_revision: meegle.syncedRevision, meegle_sync_error: null } : {}),
       updated_at: now,
     }).where("id", "=", cardId).execute();
+  }
+
+  /** Stores the workitem's real creation time, unless the card has been linked to another workitem meanwhile. */
+  async setMeegleCreatedAt(cardId: string, workitemId: string, createdAt: string): Promise<void> {
+    await this.database.updateTable("bug_cards").set({ meegle_created_at: createdAt })
+      .where("id", "=", cardId).where("meegle_workitem_id", "=", workitemId).execute();
   }
 
   async setMeegleSync(cardId: string, result: { status: "synced"; revision: number } | { status: "failed"; error: string }, now: string): Promise<void> {
