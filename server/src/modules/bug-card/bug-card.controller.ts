@@ -73,7 +73,7 @@ export function createBugCardController(deps: {
   resolveSession?: (sessionToken: string | undefined) => Promise<WebIdentity>;
   now?: () => string;
   /** Writes the card into the Meegle Dev Description; never throws (see bug-card-meegle.service). */
-  syncDevDescription?: (input: { ticket: { baseId: string; tableId: string; recordId: string }; masterUserId: string; force?: boolean }) => Promise<DevDescriptionSyncResult>;
+  syncDevDescription?: (input: { ticket: { baseId: string; tableId: string; recordId: string }; masterUserId: string; force?: boolean; actionRunId?: string }) => Promise<DevDescriptionSyncResult>;
 } = {}) {
   const syncDevDescription = deps.syncDevDescription ?? ((input) => createDevDescriptionSync().syncTicket(input));
   const getStore = () => deps.store ?? new PostgresBugCardStore();
@@ -145,8 +145,8 @@ export function createBugCardController(deps: {
         });
         // The card is saved either way; Meegle only learns about it afterwards and a failure is shown on the card.
         const ticket = { baseId: body.baseId, tableId: body.tableId, recordId: input.recordId };
-        const meegleSync = await syncDevDescription({ ticket, masterUserId: auth.actor.id });
-        const detail = meegleSync.status === "skipped" ? result.detail : (await getStore().getByTicket(ticket)) ?? result.detail;
+        const meegleSync = await syncDevDescription({ ticket, masterUserId: auth.actor.id, actionRunId: body.actionRunId });
+        const detail = meegleSync.status === "skipped" ? result.detail : (await getStore().getByTicket(ticket).catch(() => undefined)) ?? result.detail;
         return { statusCode: 200, body: { ok: true as const, data: { ...detail, changed: result.changed, meegleSync, actionRunId: body.actionRunId } } };
       } catch (error) {
         return errorResult(error, stage, input.body);
@@ -163,8 +163,8 @@ export function createBugCardController(deps: {
         const ticket = { baseId: body.baseId, tableId: body.tableId, recordId: input.recordId };
         const detail = await getStore().getByTicket(ticket);
         if (!detail) throw new BugCardError("BUG_CARD_NOT_FOUND", "卡片不存在。");
-        const meegleSync = await syncDevDescription({ ticket, masterUserId: auth.actor.id, force: true });
-        const fresh = (await getStore().getByTicket(ticket)) ?? detail;
+        const meegleSync = await syncDevDescription({ ticket, masterUserId: auth.actor.id, force: true, actionRunId: body.actionRunId });
+        const fresh = (await getStore().getByTicket(ticket).catch(() => undefined)) ?? detail;
         return { statusCode: 200, body: { ok: true as const, data: { ...withViewer(fresh, auth), meegleSync, actionRunId: body.actionRunId } } };
       } catch (error) {
         return errorResult(error, stage, input.body);

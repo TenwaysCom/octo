@@ -180,6 +180,15 @@ describe("PostgresBugCardStore", () => {
     expect(await links({ "Details Description": bug }, null)).toEqual([]);
   });
 
+  it("does not show a raw error stored before error codes were used", async () => {
+    const { db, store } = await setup();
+    const { detail } = await store.save(saveInput());
+    await db.updateTable("bug_cards").set({ meegle_workitem_id: "w", meegle_sync_status: "failed", meegle_sync_error: "Resolved user is missing SECRET" }).where("id", "=", detail.card.id).execute();
+    const meegle = (await store.getByTicket(ticket))?.card.meegle;
+    expect(meegle).toMatchObject({ syncStatus: "failed", syncErrorCode: "BUG_CARD_SYNC_FAILED" });
+    expect(JSON.stringify(meegle)).not.toContain("SECRET");
+  });
+
   it("dates a card by its workitem in Beijing days, and by the card itself while that is unknown", async () => {
     const { store } = await setup();
     const { detail } = await store.save(saveInput({ now: "2026-12-20T01:00:00.000Z" }));
@@ -205,8 +214,8 @@ describe("PostgresBugCardStore", () => {
     const loaded = await store.getByTicket(ticket);
     expect(loaded?.card).toMatchObject({ status: "open",
       meegle: { workitemId: "wi_1", link: "https://meegle/wi_1", createdAt: "2026-12-16T02:00:00.000Z", syncStatus: "synced", syncedRevision: 1 } });
-    await store.setMeegleSync(detail.card.id, { status: "failed", error: "x".repeat(600) }, "2026-12-16T03:00:00.000Z");
-    expect((await store.getByTicket(ticket))?.card.meegle).toMatchObject({ syncStatus: "failed", syncError: "x".repeat(500), syncedRevision: 1 });
+    await store.setMeegleSync(detail.card.id, { status: "failed", errorCode: "MEEGLE_ACCESS_DENIED" }, "2026-12-16T03:00:00.000Z");
+    expect((await store.getByTicket(ticket))?.card.meegle).toMatchObject({ syncStatus: "failed", syncErrorCode: "MEEGLE_ACCESS_DENIED", syncError: expect.stringContaining("没有这个工作项的权限"), syncedRevision: 1 });
     await expectBugCardError(store.linkMeegle("missing", { projectKey: "p", typeKey: "t", workitemId: "w", link: "l", createdAt: "c" }, "n"), "BUG_CARD_NOT_FOUND");
   });
 });

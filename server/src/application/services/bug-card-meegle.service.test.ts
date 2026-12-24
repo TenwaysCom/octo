@@ -3,6 +3,9 @@ import { buildBugCardWorkbenchUrl, createDevDescriptionSync, parseMeegleWorkitem
 import { BUG_CARD_SEGMENT_END } from "../../domain/bug-card-render.js";
 import { parseBugCardContent } from "../../domain/bug-card.js";
 import { sampleBugCard } from "../../domain/bug-card-fixtures.js";
+import { MeegleAPIError, MeegleAuthenticationError } from "../../adapters/meegle/meegle-client.js";
+import { MeegleApplyError } from "./meegle-apply.service.js";
+import { logger } from "../../logger.js";
 
 const ticket = { baseId: "app 1", tableId: "tbl_1", recordId: "rec_1" };
 
@@ -144,9 +147,47 @@ describe("Dev Description sync", () => {
 
   it("marks the card 未同步 instead of throwing when Meegle fails", async () => {
     const { store, client, sync } = fixture();
-    client.updateWorkitem.mockRejectedValueOnce(new Error("MEEGLE 500"));
-    expect(await sync.syncTicket({ ticket, masterUserId: "u1" })).toEqual({ status: "failed", error: "MEEGLE 500" });
-    expect(store.setMeegleSync).toHaveBeenCalledWith("card-1", { status: "failed", error: "MEEGLE 500" }, expect.any(String));
+    client.updateWorkitem.mockRejectedValueOnce(new MeegleAPIError("MEEGLE 500", 500));
+    expect(await sync.syncTicket({ ticket, masterUserId: "u1" }))
+      .toEqual({ status: "failed", errorCode: "MEEGLE_UNAVAILABLE", error: "暂时连不上 Meegle（MEEGLE_UNAVAILABLE）" });
+    expect(store.setMeegleSync).toHaveBeenCalledWith("card-1", { status: "failed", errorCode: "MEEGLE_UNAVAILABLE" }, expect.any(String));
+  });
+
+  it.each([
+    ["not bound", "client", new MeegleApplyError("MEEGLE_BINDING_REQUIRED", "Resolved user is missing SECRET"), "MEEGLE_BINDING_REQUIRED"],
+    ["unknown user", "client", new MeegleApplyError("IDENTITY_NOT_FOUND", "SECRET"), "MEEGLE_BINDING_REQUIRED"],
+    ["login expired", "client", new MeegleApplyError("MEEGLE_AUTH_REQUIRED", "SECRET"), "MEEGLE_AUTH_REQUIRED"],
+    ["token refused", "read", new MeegleAuthenticationError("SECRET"), "MEEGLE_AUTH_REQUIRED"],
+    ["no permission", "read", new MeegleAPIError("SECRET", 403), "MEEGLE_ACCESS_DENIED"],
+    ["gone", "read", new MeegleAPIError("SECRET", 404), "MEEGLE_WORKITEM_NOT_FOUND"],
+    ["too many requests", "write", new MeegleAPIError("SECRET", 429), "MEEGLE_RATE_LIMITED"],
+    ["timeout", "read", new MeegleAPIError("SECRET", 408), "MEEGLE_UNAVAILABLE"],
+    ["no network", "read", new TypeError("fetch failed"), "MEEGLE_UNAVAILABLE"],
+    ["read refused", "read", new MeegleAPIError("SECRET", 400), "MEEGLE_READ_FAILED"],
+    ["write refused", "write", new MeegleAPIError("SECRET", 400, { err_msg: "SECRET" }), "MEEGLE_WRITE_REFUSED"],
+    ["anything else", "write", new Error("SECRET"), "BUG_CARD_SYNC_FAILED"],
+  ])("shows a fixed text for %s, and keeps the original only in the log", async (_label, phase, error, errorCode) => {
+    const { store, client } = fixture();
+    if (phase === "read") client.getWorkitemDetails.mockRejectedValueOnce(error);
+    if (phase === "write") client.updateWorkitem.mockRejectedValueOnce(error);
+    const log = vi.fn();
+    const sync = createDevDescriptionSync({ store: store as never, fieldKeyForType: () => "dev_description", log: { ...logger, error: log } as never,
+      createClient: async () => { if (phase === "client") throw error; return client as never; } });
+    const result = await sync.syncTicket({ ticket, masterUserId: "u1", actionRunId: "run-7" });
+    expect(result).toMatchObject({ status: "failed", errorCode });
+    expect(JSON.stringify([result, store.setMeegleSync.mock.calls])).not.toMatch(/SECRET|fetch failed/);
+    expect(log).toHaveBeenCalledWith(expect.objectContaining({ actionRunId: "run-7", cardId: "card-1", errorCode, message: error.message }), "BUG_CARD_SYNC_FAILED");
+  });
+
+  it("does not take a failed lookup for a ticket without a card", async () => {
+    const { store, client } = fixture();
+    store.getByTicket.mockRejectedValueOnce(new Error("db SECRET"));
+    const log = vi.fn();
+    const sync = createDevDescriptionSync({ store: store as never, createClient: async () => client as never, fieldKeyForType: () => "dev_description", log: { ...logger, error: log } as never });
+    const result = await sync.syncTicket({ ticket, masterUserId: "u1", actionRunId: "run-8" });
+    expect(result).toEqual({ status: "failed", errorCode: "BUG_CARD_LOOKUP_FAILED", error: expect.not.stringContaining("SECRET") });
+    expect(log).toHaveBeenCalledWith(expect.objectContaining({ actionRunId: "run-8", message: "db SECRET" }), "BUG_CARD_SYNC_LOOKUP_FAILED");
+    expect(client.updateWorkitem).not.toHaveBeenCalled();
   });
 
   it("does not read the field again when Meegle confirmed the write", async () => {
@@ -172,11 +213,11 @@ describe("Dev Description sync", () => {
   });
 
   it.each([
-    ["no Meegle auth", async () => { throw new Error("MEEGLE_AUTH_REQUIRED"); }],
+    ["no Meegle auth", async () => { throw new MeegleApplyError("MEEGLE_AUTH_REQUIRED", "x"); }],
   ])("reports %s as a failure", async (_label, createClient) => {
     const { store } = fixture();
     const sync = createDevDescriptionSync({ store: store as never, createClient: createClient as never, fieldKeyForType: () => "dev_description" });
-    expect(await sync.syncTicket({ ticket, masterUserId: "u1" })).toMatchObject({ status: "failed", error: "MEEGLE_AUTH_REQUIRED" });
+    expect(await sync.syncTicket({ ticket, masterUserId: "u1" })).toMatchObject({ status: "failed", errorCode: "MEEGLE_AUTH_REQUIRED" });
   });
 
   it("fails with a clear reason when the field key is not configured", async () => {

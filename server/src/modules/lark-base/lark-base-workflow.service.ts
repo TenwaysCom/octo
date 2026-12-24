@@ -143,7 +143,7 @@ export interface LarkBaseWorkflowDeps extends AuthenticatedLarkClientFactoryDeps
   getLarkRecordUrl?: typeof getLarkRecordUrl;
   bugCardStore?: Pick<PostgresBugCardStore, "getByTicket" | "linkMeegle">;
   /** Writes the card into the new workitem's Dev Description; defaults to the real sync, which never throws. */
-  syncBugCard?: (input: { ticket: { baseId: string; tableId: string; recordId: string }; masterUserId: string }) => Promise<unknown>;
+  syncBugCard?: (input: { ticket: { baseId: string; tableId: string; recordId: string }; masterUserId: string; actionRunId?: string }) => Promise<unknown>;
   now?: () => string;
 }
 
@@ -873,7 +873,7 @@ export async function executeLarkBaseWorkflow(
         createdAt: now,
       }, now);
       // Dev Description gets the card now; a failure is stored on the card and never blocks creation.
-      await (deps.syncBugCard ?? ((input) => createDevDescriptionSync().syncTicket(input)))({ ticket: ticketRef, masterUserId: request.masterUserId });
+      await (deps.syncBugCard ?? ((input) => createDevDescriptionSync().syncTicket(input)))({ ticket: ticketRef, masterUserId: request.masterUserId, ...(request.actionRunId ? { actionRunId: request.actionRunId } : {}) });
     } catch (error) {
       workflowLogger.error({
         actionRunId: request.actionRunId,

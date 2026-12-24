@@ -1,11 +1,13 @@
-import type { MeegleClient } from "../../adapters/meegle/meegle-client.js";
+import { MeegleAPIError, type MeegleClient } from "../../adapters/meegle/meegle-client.js";
 import { richText } from "../../adapters/meegle/meegle-rich-text.js";
 import { PostgresBugCardStore } from "../../adapters/postgres/bug-card-store.js";
 import { bugCardSegmentStart, isOnlyBugCardSegment, renderBugCardSegment, replaceBugCardSegment } from "../../domain/bug-card-render.js";
+import { BugCardSyncError, bugCardSyncErrorText, type BugCardSyncErrorCode } from "../../domain/bug-card-sync-error.js";
 import { isMeegleProductionBugType, toMeegleWorkitemTypeKey } from "../../domain/meegle-workitem-types.js";
 import { logger } from "../../logger.js";
 import { getDevDescriptionFieldKey } from "../../modules/lark-base/lark-base-workflow-config.js";
-import { createMeegleClientForMasterUser } from "./meegle-apply.service.js";
+import { getErrorResponseSummary, getErrorStatusCode } from "../action-error-envelope.js";
+import { createMeegleClientForMasterUser, MeegleApplyError } from "./meegle-apply.service.js";
 
 const syncLogger = logger.child({ module: "bug-card-meegle" });
 /**
@@ -31,7 +33,7 @@ export function buildBugCardWorkbenchUrl(ticket: BugCardTicket, template = proce
 export type DevDescriptionSyncResult =
   | { status: "synced"; revision: number }
   | { status: "skipped"; reason: "no_card" | "no_workitem" | "up_to_date" }
-  | { status: "failed"; error: string; revision?: number };
+  | { status: "failed"; errorCode: BugCardSyncErrorCode; error: string };
 
 type SyncStore = Pick<PostgresBugCardStore, "getByTicket" | "setMeegleSync" | "setMeegleCreatedAt" | "linkMeegle" | "findTicketMeegleLinks" | "findTicketPriority">;
 type SyncClient = Pick<MeegleClient, "getWorkitemDetails" | "updateWorkitem">;
@@ -41,7 +43,28 @@ export interface DevDescriptionSyncDeps {
   createClient?: (masterUserId: string) => Promise<SyncClient>;
   fieldKeyForType?: (workitemTypeKey: string) => string | undefined;
   now?: () => string;
+  log?: Pick<typeof syncLogger, "warn" | "error">;
 }
+
+/** What went wrong, as a code that is safe to store and show. `phase` tells a refused write from a refused read. */
+function syncErrorCode(error: unknown, phase: "read" | "write"): BugCardSyncErrorCode {
+  if (error instanceof BugCardSyncError) return error.code;
+  if (error instanceof MeegleApplyError) return error.errorCode === "MEEGLE_AUTH_REQUIRED" ? "MEEGLE_AUTH_REQUIRED" : "MEEGLE_BINDING_REQUIRED";
+  if (error instanceof MeegleAPIError) {
+    const status = error.statusCode ?? 0;
+    if (status === 401) return "MEEGLE_AUTH_REQUIRED";
+    if (status === 403) return "MEEGLE_ACCESS_DENIED";
+    if (status === 404) return "MEEGLE_WORKITEM_NOT_FOUND";
+    if (status === 429) return "MEEGLE_RATE_LIMITED";
+    if (status === 408 || status >= 500) return "MEEGLE_UNAVAILABLE";
+    return phase === "write" ? "MEEGLE_WRITE_REFUSED" : "MEEGLE_READ_FAILED";
+  }
+  if (error instanceof TypeError && error.message === "fetch failed") return "MEEGLE_UNAVAILABLE";
+  return "BUG_CARD_SYNC_FAILED";
+}
+
+const failedSync = (errorCode: BugCardSyncErrorCode) => ({ status: "failed" as const, errorCode, error: bugCardSyncErrorText(errorCode) });
+const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 /**
  * How the text goes into the field. Meegle's rich-text "Dev Description" may need its own document format;
@@ -83,8 +106,6 @@ function findFieldValue(container: unknown, fieldKey: string, depth = 0): unknow
   return nested !== undefined ? nested : findFieldValue(map.work_item_fields, fieldKey, depth + 1);
 }
 
-const UNREAD_FIELD = "没有读到 Meegle 里 Dev Description 的现有内容，为避免覆盖研发写的内容，这次没有写入。可以稍后重试；一直这样，请检查字段配置和权限。";
-
 /** A string that is really a serialized rich-text document: text cannot simply be added to it. */
 function isSerializedDocument(value: string): boolean {
   if (!/^\s*[[{]/.test(value)) return false;
@@ -97,7 +118,7 @@ function isSerializedDocument(value: string): boolean {
  */
 function readFieldText(value: unknown): string {
   if (typeof value === "string" && !isSerializedDocument(value)) return value;
-  if (value === undefined) throw new Error(UNREAD_FIELD);
+  if (value === undefined) throw new BugCardSyncError("DEV_DESCRIPTION_UNREAD");
   if (isEmptyFieldValue(value)) return "";
   const wrapped = (value as { value?: unknown }).value;
   if (typeof wrapped === "string" && Object.keys(value as object).length === 1 && !isSerializedDocument(wrapped)) return wrapped;
@@ -105,8 +126,7 @@ function readFieldText(value: unknown): string {
   const text = typeof plain === "string" ? plain : richText(value);
   // Only our own card in there, with no picture or file added: safe to write the new one over it.
   if (isOnlyBugCardSegment(text) && !/<img|image|picture|video|attachment/i.test(JSON.stringify(value))) return "";
-  if (!text.trim()) throw new Error(UNREAD_FIELD);
-  throw new Error("Dev Description 里已有带格式的内容，为避免覆盖研发写的内容，这次没有写入。请手动把卡片内容贴进去。");
+  throw new BugCardSyncError(text.trim() ? "DEV_DESCRIPTION_FORMATTED" : "DEV_DESCRIPTION_UNREAD");
 }
 
 /** "https://meegle.example/<project>/<type slug>/detail/<id>" → its three parts. */
@@ -127,26 +147,32 @@ function serialize<T>(key: string, work: () => Promise<T>): Promise<T> {
 
 /**
  * Writes the ticket's card into the Dev Description of its Meegle workitem. Only the Octo segment is replaced;
- * the developers' own text stays. Never throws: a failure is stored on the card ("未同步到 Meegle") so the
+ * the developers' own text stays. Never throws: the code of a failure is stored on the card ("未同步到 Meegle") so the
  * workbench can show it and retry, and saving the card or creating the workitem is never blocked by it.
  * Only a revision higher than the one already written is sent, unless `force` (the manual retry) is set.
  */
 export function createDevDescriptionSync(deps: DevDescriptionSyncDeps = {}) {
   const getStore = () => deps.store ?? new PostgresBugCardStore();
+  const log = deps.log ?? syncLogger;
   const now = deps.now ?? (() => new Date().toISOString());
   const fieldKeyFor = deps.fieldKeyForType ?? ((typeKey: string) => getDevDescriptionFieldKey(typeKey));
   const createClient = deps.createClient ?? ((masterUserId: string) => createMeegleClientForMasterUser(masterUserId));
 
   return {
-    async syncTicket(input: { ticket: BugCardTicket; masterUserId: string; force?: boolean }): Promise<DevDescriptionSyncResult> {
+    async syncTicket(input: { ticket: BugCardTicket; masterUserId: string; force?: boolean; actionRunId?: string }): Promise<DevDescriptionSyncResult> {
       const store = getStore();
-      let detail = await store.getByTicket(input.ticket).catch((error: unknown) => {
-        syncLogger.error({ message: error instanceof Error ? error.message : String(error) }, "BUG_CARD_SYNC_LOOKUP_FAILED");
-        return undefined;
-      });
+      const { actionRunId } = input;
+      let detail: Awaited<ReturnType<typeof store.getByTicket>>;
+      try {
+        detail = await store.getByTicket(input.ticket);
+      } catch (error) {
+        log.error({ actionRunId, recordId: input.ticket.recordId, message: errorMessage(error) }, "BUG_CARD_SYNC_LOOKUP_FAILED");
+        return failedSync("BUG_CARD_LOOKUP_FAILED");
+      }
       if (!detail) return { status: "skipped", reason: "no_card" };
       return serialize(detail.card.id, async () => {
         const cardId = detail!.card.id;
+        let phase: "read" | "write" = "read";
         try {
           // A card saved after the workitem was created is linked through the ticket's own Meegle link.
           if (!detail!.card.meegle?.workitemId) {
@@ -171,11 +197,11 @@ export function createDevDescriptionSync(deps: DevDescriptionSyncDeps = {}) {
           // Cards linked before this was fixed may hold the URL name.
           const typeKey = toMeegleWorkitemTypeKey(meegle.typeKey);
           const fieldKey = fieldKeyFor(typeKey);
-          if (!fieldKey) throw new Error("没有配置 Dev Description 字段（devDescriptionField 或 MEEGLE_DEV_DESCRIPTION_FIELD_KEY）。");
+          if (!fieldKey) throw new BugCardSyncError("DEV_DESCRIPTION_NOT_CONFIGURED");
           const client = await createClient(input.masterUserId);
           const readWorkitem = async () => {
             const [workitem] = await client.getWorkitemDetails(projectKey, typeKey, [workitemId]);
-            if (!workitem) throw new Error("在 Meegle 找不到这个工作项。");
+            if (!workitem) throw new BugCardSyncError("MEEGLE_WORKITEM_NOT_FOUND");
             return workitem;
           };
           const workitem = await readWorkitem();
@@ -183,7 +209,7 @@ export function createDevDescriptionSync(deps: DevDescriptionSyncDeps = {}) {
           const createdAt = workitem.createdAt && !Number.isNaN(Date.parse(workitem.createdAt)) ? new Date(workitem.createdAt).toISOString() : undefined;
           if (createdAt && createdAt !== meegle.createdAt) {
             await store.setMeegleCreatedAt(cardId, workitemId, createdAt).catch((error: unknown) => {
-              syncLogger.warn({ cardId, message: error instanceof Error ? error.message : String(error) }, "BUG_CARD_CREATED_AT_FAILED");
+              log.warn({ actionRunId, cardId, message: errorMessage(error) }, "BUG_CARD_CREATED_AT_FAILED");
             });
           }
           const developersText = readFieldText(findFieldValue(workitem.fields, fieldKey));
@@ -194,18 +220,25 @@ export function createDevDescriptionSync(deps: DevDescriptionSyncDeps = {}) {
             ...(buildBugCardWorkbenchUrl(input.ticket) ? { workbenchUrl: buildBugCardWorkbenchUrl(input.ticket)! } : {}),
           });
           const text = replaceBugCardSegment(developersText, segment);
+          phase = "write";
           const { confirmed } = await client.updateWorkitem(projectKey, typeKey, workitemId, [{ fieldKey, fieldValue: toDevDescriptionFieldValue(text) }]);
+          phase = "read";
           // Without an explicit success code, only this revision's marker in the field proves that it was written.
           if (!confirmed && !JSON.stringify(findFieldValue((await readWorkitem()).fields, fieldKey) ?? "").includes(bugCardSegmentStart(revision))) {
-            throw new Error("Meegle 没有确认写入成功，Dev Description 里也没有读到这一版卡片。请稍后重试。");
+            throw new BugCardSyncError("MEEGLE_WRITE_UNCONFIRMED");
           }
           await store.setMeegleSync(cardId, { status: "synced", revision }, now());
           return { status: "synced" as const, revision };
         } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          syncLogger.error({ cardId, message }, "BUG_CARD_SYNC_FAILED");
-          await store.setMeegleSync(cardId, { status: "failed", error: message }, now()).catch(() => undefined);
-          return { status: "failed" as const, error: message.slice(0, 500) };
+          const errorCode = syncErrorCode(error, phase);
+          log.error({
+            actionRunId, cardId, recordId: input.ticket.recordId, errorCode, message: errorMessage(error),
+            statusCode: getErrorStatusCode(error), response: getErrorResponseSummary(error),
+          }, "BUG_CARD_SYNC_FAILED");
+          await store.setMeegleSync(cardId, { status: "failed", errorCode }, now()).catch((storeError: unknown) => {
+            log.error({ actionRunId, cardId, message: errorMessage(storeError) }, "BUG_CARD_SYNC_STATUS_FAILED");
+          });
+          return failedSync(errorCode);
         }
       });
     },

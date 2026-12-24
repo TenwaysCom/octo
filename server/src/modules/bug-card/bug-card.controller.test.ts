@@ -48,7 +48,7 @@ describe("bug card controller", () => {
   it("writes the saved card to Meegle afterwards and reports the result, as the saving user", async () => {
     const { controller, syncDevDescription } = setup();
     const result = await controller.saveCard({ cookieHeader, recordId: "rec_1", body: saveBody });
-    expect(syncDevDescription).toHaveBeenCalledWith({ ticket: { baseId: "app_1", tableId: "tbl_1", recordId: "rec_1" }, masterUserId: "support-1" });
+    expect(syncDevDescription).toHaveBeenCalledWith({ ticket: { baseId: "app_1", tableId: "tbl_1", recordId: "rec_1" }, masterUserId: "support-1", actionRunId: "run-1" });
     expect(result).toMatchObject({ statusCode: 200, body: { data: { meegleSync: { status: "synced", revision: 1 } } } });
   });
 
@@ -57,6 +57,13 @@ describe("bug card controller", () => {
     const result = await controller.saveCard({ cookieHeader, recordId: "rec_1", body: saveBody });
     expect(store.save).toHaveBeenCalled();
     expect(result).toMatchObject({ statusCode: 200, body: { ok: true, data: { meegleSync: { status: "failed", error: "MEEGLE 500" } } } });
+  });
+
+  it("reports a saved card as saved even when it cannot be read again afterwards", async () => {
+    const { controller } = setup(pmSession, { getByTicket: vi.fn().mockRejectedValue(new Error("db down")) },
+      { status: "failed", errorCode: "BUG_CARD_LOOKUP_FAILED", error: "暂时读不到这张卡片" });
+    expect(await controller.saveCard({ cookieHeader, recordId: "rec_1", body: saveBody }))
+      .toMatchObject({ statusCode: 200, body: { ok: true, data: { card: { id: "card-1" }, meegleSync: { errorCode: "BUG_CARD_LOOKUP_FAILED" } } } });
   });
 
   it("does not touch Meegle when the save is refused", async () => {
@@ -70,7 +77,7 @@ describe("bug card controller", () => {
     const body = { baseId: "app_1", tableId: "tbl_1", actionRunId: "run-sync" };
     expect(await controller.retryMeegleSync({ cookieHeader, recordId: "rec_1", body }))
       .toMatchObject({ statusCode: 200, body: { data: { meegleSync: { status: "synced" }, actionRunId: "run-sync" } } });
-    expect(syncDevDescription).toHaveBeenCalledWith({ ticket: { baseId: "app_1", tableId: "tbl_1", recordId: "rec_1" }, masterUserId: "support-1", force: true });
+    expect(syncDevDescription).toHaveBeenCalledWith({ ticket: { baseId: "app_1", tableId: "tbl_1", recordId: "rec_1" }, masterUserId: "support-1", force: true, actionRunId: "run-sync" });
     expect(await setup(devSession).controller.retryMeegleSync({ cookieHeader, recordId: "rec_1", body })).toMatchObject({ statusCode: 403 });
     const none = setup(pmSession, { getByTicket: vi.fn().mockResolvedValue(undefined) });
     expect(await none.controller.retryMeegleSync({ cookieHeader, recordId: "rec_1", body })).toMatchObject({ statusCode: 404 });

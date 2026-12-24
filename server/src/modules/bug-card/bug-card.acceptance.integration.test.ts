@@ -5,6 +5,7 @@ import type { DatabaseSchema } from "../../adapters/postgres/schema.js";
 import { PostgresBugCardStore } from "../../adapters/postgres/bug-card-store.js";
 import { createDevDescriptionSync } from "../../application/services/bug-card-meegle.service.js";
 import { createBugCardController } from "./bug-card.controller.js";
+import { MeegleAPIError } from "../../adapters/meegle/meegle-client.js";
 import { MEEGLE_PRODUCTION_BUG_API_NAME } from "../../domain/meegle-workitem-types.js";
 import { sampleBugCard } from "../../domain/bug-card-fixtures.js";
 import type { Modules } from "../lark-auth/web-workspace-access.js";
@@ -206,10 +207,10 @@ run("Bug card / real PostgreSQL acceptance", () => {
     expect(data(second).card.meegle).toMatchObject({ syncStatus: "synced", syncedRevision: 2 });
 
     // Meegle fails: the save still succeeds, the card shows 未同步, and the retry writes it.
-    client.updateWorkitem.mockRejectedValueOnce(new Error("MEEGLE 500"));
+    client.updateWorkitem.mockRejectedValueOnce(new MeegleAPIError("MEEGLE 500", 500));
     const third = await put("s1", { expectedRevision: 2, content: content({ summary: "EU+UK" }) });
     expect(third.statusCode).toBe(200);
-    expect(data(third).card).toMatchObject({ currentRevision: 3, meegle: { syncStatus: "failed", syncError: "MEEGLE 500", syncedRevision: 2 } });
+    expect(data(third).card).toMatchObject({ currentRevision: 3, meegle: { syncStatus: "failed", syncErrorCode: "MEEGLE_UNAVAILABLE", syncedRevision: 2 } });
     const retry = await syncing.retryMeegleSync({ cookieHeader: cookie("s1"), recordId: t.recordId, body: { baseId: t.baseId, tableId: t.tableId, actionRunId: "retry-2" } });
     expect(data(retry).meegleSync).toEqual({ status: "synced", revision: 3 });
     expect(data(retry).card.meegle).toMatchObject({ syncStatus: "synced", syncedRevision: 3 });

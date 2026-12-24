@@ -1201,7 +1201,7 @@ describe("lark-base-workflow.service", () => {
       prepare(makeRecord("Production Bug"));
       await executeLarkBaseWorkflow(request, deps);
       expect(deps.syncBugCard).toHaveBeenCalledTimes(1);
-      expect(deps.syncBugCard).toHaveBeenCalledWith({ ticket: { baseId: "base_123", tableId: "tbl_456", recordId: "rec_123" }, masterUserId: "usr_xxx" });
+      expect(deps.syncBugCard).toHaveBeenCalledWith({ ticket: { baseId: "base_123", tableId: "tbl_456", recordId: "rec_123" }, masterUserId: "usr_xxx", actionRunId: "run_link" });
     });
 
     it("creates the workitem even when the Dev Description write throws, and skips it when there is no card or no link", async () => {
