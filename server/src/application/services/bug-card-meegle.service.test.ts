@@ -39,7 +39,7 @@ function fixture(options: { revision?: number; meegle?: Record<string, unknown> 
   };
   const client = {
     getWorkitemDetails: vi.fn(async () => [{ id: "w1", fields: options.fields ?? { fields: [{ field_key: "dev_description", field_value: "field" in options ? options.field : "" }] } }]),
-    updateWorkitem: vi.fn(async () => ({})),
+    updateWorkitem: vi.fn(async () => ({ confirmed: true })),
   };
   const sync = createDevDescriptionSync({ store: store as never, createClient: async () => client as never, fieldKeyForType: () => "dev_description", now: () => "2026-12-21T03:00:00.000Z" });
   return { store, client, sync };
@@ -147,6 +147,28 @@ describe("Dev Description sync", () => {
     expect(store.setMeegleSync).toHaveBeenCalledWith("card-1", { status: "failed", error: "MEEGLE 500" }, expect.any(String));
   });
 
+  it("does not read the field again when Meegle confirmed the write", async () => {
+    const { client, sync } = fixture();
+    await sync.syncTicket({ ticket, masterUserId: "u1" });
+    expect(client.getWorkitemDetails).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads the field back when the answer is incomplete, and trusts only the revision found there", async () => {
+    const back = (text: unknown) => [{ id: "w1", fields: { fields: [{ field_key: "dev_description", field_value: text }] } }];
+    const run = async (after: unknown) => {
+      const f = fixture({ revision: 2 });
+      f.client.updateWorkitem.mockResolvedValueOnce({ confirmed: false });
+      f.client.getWorkitemDetails.mockResolvedValueOnce(back("")).mockResolvedValueOnce(back(after));
+      return { ...f, result: await f.sync.syncTicket({ ticket, masterUserId: "u1" }) };
+    };
+    expect((await run({ doc_text: "—— Bug 卡片 r2（Octo 自动生成，请在工作台修改）——\n内容", is_empty: false })).result).toEqual({ status: "synced", revision: 2 });
+    for (const after of ["", "—— Bug 卡片 r1（Octo 自动生成，请在工作台修改）——"]) {
+      const { store, result } = await run(after);
+      expect(result).toMatchObject({ status: "failed", error: expect.stringContaining("没有确认") });
+      expect(store.setMeegleSync).not.toHaveBeenCalledWith("card-1", expect.objectContaining({ status: "synced" }), expect.any(String));
+    }
+  });
+
   it.each([
     ["no Meegle auth", async () => { throw new Error("MEEGLE_AUTH_REQUIRED"); }],
   ])("reports %s as a failure", async (_label, createClient) => {
@@ -187,7 +209,7 @@ describe("Dev Description sync", () => {
   it("runs two syncs of one card one after the other", async () => {
     const { client, sync } = fixture({ revision: 2 });
     const order: string[] = [];
-    client.updateWorkitem.mockImplementation((async () => { order.push("start"); await new Promise((resolve) => setTimeout(resolve, 20)); order.push("end"); return {}; }) as never);
+    client.updateWorkitem.mockImplementation((async () => { order.push("start"); await new Promise((resolve) => setTimeout(resolve, 20)); order.push("end"); return { confirmed: true }; }) as never);
     await Promise.all([sync.syncTicket({ ticket, masterUserId: "u1", force: true }), sync.syncTicket({ ticket, masterUserId: "u1", force: true })]);
     expect(order).toEqual(["start", "end", "start", "end"]);
   });

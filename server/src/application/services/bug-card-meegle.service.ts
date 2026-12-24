@@ -1,7 +1,7 @@
 import type { MeegleClient } from "../../adapters/meegle/meegle-client.js";
 import { richText } from "../../adapters/meegle/meegle-rich-text.js";
 import { PostgresBugCardStore } from "../../adapters/postgres/bug-card-store.js";
-import { isOnlyBugCardSegment, renderBugCardSegment, replaceBugCardSegment } from "../../domain/bug-card-render.js";
+import { bugCardSegmentStart, isOnlyBugCardSegment, renderBugCardSegment, replaceBugCardSegment } from "../../domain/bug-card-render.js";
 import { isMeegleProductionBugType } from "../../domain/meegle-workitem-types.js";
 import { logger } from "../../logger.js";
 import { getDevDescriptionFieldKey } from "../../modules/lark-base/lark-base-workflow-config.js";
@@ -167,9 +167,13 @@ export function createDevDescriptionSync(deps: DevDescriptionSyncDeps = {}) {
           const fieldKey = fieldKeyFor(meegle.typeKey);
           if (!fieldKey) throw new Error("没有配置 Dev Description 字段（devDescriptionField 或 MEEGLE_DEV_DESCRIPTION_FIELD_KEY）。");
           const client = await createClient(input.masterUserId);
-          const [workitem] = await client.getWorkitemDetails(meegle.projectKey, meegle.typeKey, [meegle.workitemId]);
-          if (!workitem) throw new Error("在 Meegle 找不到这个工作项。");
-          const developersText = readFieldText(findFieldValue(workitem.fields, fieldKey));
+          const { projectKey, typeKey, workitemId } = meegle;
+          const readField = async () => {
+            const [workitem] = await client.getWorkitemDetails(projectKey, typeKey, [workitemId]);
+            if (!workitem) throw new Error("在 Meegle 找不到这个工作项。");
+            return findFieldValue(workitem.fields, fieldKey);
+          };
+          const developersText = readFieldText(await readField());
           const priority = await store.findTicketPriority(input.ticket);
           const segment = renderBugCardSegment({
             content: fresh.current.content, revision, ...(fresh.card.ticketNo ? { ticketNo: fresh.card.ticketNo } : {}), ...(priority ? { priority } : {}),
@@ -177,7 +181,11 @@ export function createDevDescriptionSync(deps: DevDescriptionSyncDeps = {}) {
             ...(buildBugCardWorkbenchUrl(input.ticket) ? { workbenchUrl: buildBugCardWorkbenchUrl(input.ticket)! } : {}),
           });
           const text = replaceBugCardSegment(developersText, segment);
-          await client.updateWorkitem(meegle.projectKey, meegle.typeKey, meegle.workitemId, [{ fieldKey, fieldValue: toDevDescriptionFieldValue(text) }]);
+          const { confirmed } = await client.updateWorkitem(projectKey, typeKey, workitemId, [{ fieldKey, fieldValue: toDevDescriptionFieldValue(text) }]);
+          // Without an explicit success code, only this revision's marker in the field proves that it was written.
+          if (!confirmed && !JSON.stringify(await readField() ?? "").includes(bugCardSegmentStart(revision))) {
+            throw new Error("Meegle 没有确认写入成功，Dev Description 里也没有读到这一版卡片。请稍后重试。");
+          }
           await store.setMeegleSync(cardId, { status: "synced", revision }, now());
           return { status: "synced" as const, revision };
         } catch (error) {
