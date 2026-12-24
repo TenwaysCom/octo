@@ -1,6 +1,6 @@
 import type { Express } from "express";
 import { z, ZodError } from "zod";
-import { PostgresBugCardStore } from "../../adapters/postgres/bug-card-store.js";
+import { PostgresBugCardStore, type BugCardDetail } from "../../adapters/postgres/bug-card-store.js";
 import { createDevDescriptionSync, type DevDescriptionSyncResult } from "../../application/services/bug-card-meegle.service.js";
 import {
   assertNoSensitiveContent,
@@ -17,6 +17,7 @@ import {
 import { resolveLarkWebSessionIdentity } from "../lark-auth/lark-auth.service.js";
 import { WEB_SESSION_COOKIE_NAME } from "../lark-auth/lark-auth.controller.js";
 import { modulesFor, type Modules } from "../lark-auth/web-workspace-access.js";
+import { logger } from "../../logger.js";
 
 type WebIdentity = Awaited<ReturnType<typeof resolveLarkWebSessionIdentity>>;
 type BugCardStore = Pick<PostgresBugCardStore, "getByTicket" | "findTicketIssueType" | "getByMeegleWorkitem" | "getRevision" | "save" | "addReview" | "list">;
@@ -42,6 +43,7 @@ interface ControllerResult {
 }
 
 const MODULE = "bug-card";
+const cardLogger = logger.child({ module: MODULE });
 const revisionParamSchema = z.coerce.number().int().min(1);
 
 function readCookie(cookieHeader: string | undefined, name: string): string | undefined {
@@ -69,6 +71,16 @@ function errorResult(error: unknown, stage: string, input?: unknown): Controller
   return failure(500, stage, "BUG_CARD_REQUEST_FAILED", "Bug 卡片暂时无法处理，请稍后重试。", diagnostics);
 }
 
+/** The card as read before the Meegle write, with the result of that write filled in. */
+function withSyncResult(detail: BugCardDetail, sync: DevDescriptionSyncResult): BugCardDetail {
+  const meegle = detail.card.meegle;
+  if (!meegle?.workitemId || sync.status === "skipped") return detail;
+  const { syncErrorCode: _code, syncError: _error, ...rest } = meegle;
+  return { ...detail, card: { ...detail.card, meegle: sync.status === "synced"
+    ? { ...rest, syncStatus: "synced", syncedRevision: sync.revision }
+    : { ...rest, syncStatus: "failed", syncErrorCode: sync.errorCode, syncError: sync.error } } };
+}
+
 export function createBugCardController(deps: {
   store?: BugCardStore;
   resolveSession?: (sessionToken: string | undefined) => Promise<WebIdentity>;
@@ -93,6 +105,16 @@ export function createBugCardController(deps: {
   const withViewer = <T extends { card: { createdByUserId: string } }>(detail: T, auth: { actor: { id: string }; modules: Modules }) => {
     const isCreator = detail.card.createdByUserId === auth.actor.id;
     return { ...detail, viewer: { isCreator, canReview: !isCreator && allows.review(auth.modules) } };
+  };
+
+  /** The save or the write is already done, so a failed read must not turn it into an error; the workbench re-reads the card by itself. */
+  const readAfterSync = async (ticket: { baseId: string; tableId: string; recordId: string }, before: BugCardDetail, sync: DevDescriptionSyncResult, actionRunId: string) => {
+    try {
+      return (await getStore().getByTicket(ticket)) ?? before;
+    } catch (error) {
+      cardLogger.warn({ actionRunId, recordId: ticket.recordId, message: error instanceof Error ? error.message : String(error) }, "BUG_CARD_REREAD_FAILED");
+      return withSyncResult(before, sync);
+    }
   };
 
   return {
@@ -151,7 +173,7 @@ export function createBugCardController(deps: {
         });
         // The card is saved either way; Meegle only learns about it afterwards and a failure is shown on the card.
         const meegleSync = await syncDevDescription({ ticket, masterUserId: auth.actor.id, actionRunId: body.actionRunId });
-        const detail = meegleSync.status === "skipped" ? result.detail : (await getStore().getByTicket(ticket).catch(() => undefined)) ?? result.detail;
+        const detail = meegleSync.status === "skipped" ? result.detail : await readAfterSync(ticket, result.detail, meegleSync, body.actionRunId);
         return { statusCode: 200, body: { ok: true as const, data: { ...detail, changed: result.changed, meegleSync, actionRunId: body.actionRunId } } };
       } catch (error) {
         return errorResult(error, stage, input.body);
@@ -169,7 +191,7 @@ export function createBugCardController(deps: {
         const detail = await getStore().getByTicket(ticket);
         if (!detail) throw new BugCardError("BUG_CARD_NOT_FOUND", "卡片不存在。");
         const meegleSync = await syncDevDescription({ ticket, masterUserId: auth.actor.id, force: true, actionRunId: body.actionRunId });
-        const fresh = (await getStore().getByTicket(ticket).catch(() => undefined)) ?? detail;
+        const fresh = await readAfterSync(ticket, detail, meegleSync, body.actionRunId);
         return { statusCode: 200, body: { ok: true as const, data: { ...withViewer(fresh, auth), meegleSync, actionRunId: body.actionRunId } } };
       } catch (error) {
         return errorResult(error, stage, input.body);

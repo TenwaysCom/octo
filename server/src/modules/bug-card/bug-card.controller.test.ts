@@ -89,6 +89,38 @@ describe("bug card controller", () => {
     expect(store.save).not.toHaveBeenCalled();
   });
 
+  describe("when the card cannot be read again after the Meegle write", () => {
+    const meegle = { projectKey: "p1", typeKey: "bug", workitemId: "w1", syncStatus: "failed", syncErrorCode: "MEEGLE_UNAVAILABLE", syncError: "旧的失败原因", syncedRevision: 1 };
+    const saved = { ...detail, card: { ...detail.card, currentRevision: 2, meegle } };
+    const failed = { status: "failed", errorCode: "MEEGLE_ACCESS_DENIED", error: "没有权限" };
+    const target = { projectKey: "p1", typeKey: "bug", workitemId: "w1" };
+    const outcomes = [
+      ["succeeded", { status: "synced", revision: 2 }, { ...target, syncStatus: "synced", syncedRevision: 2 }],
+      ["failed", failed, { ...target, syncStatus: "failed", syncErrorCode: "MEEGLE_ACCESS_DENIED", syncError: "没有权限", syncedRevision: 1 }],
+    ] as const;
+
+    it.each(outcomes)("a save still succeeds and shows that the write %s", async (_label, syncResult, expected) => {
+      const { controller } = setup(pmSession, { save: vi.fn().mockResolvedValue({ detail: saved, changed: true }), getByTicket: vi.fn().mockRejectedValue(new Error("db down")) }, syncResult);
+      const result = await controller.saveCard({ cookieHeader, recordId: "rec_1", body: saveBody });
+      expect(result).toMatchObject({ statusCode: 200, body: { ok: true, data: { changed: true, meegleSync: syncResult } } });
+      expect((result.body as { data: typeof saved }).data.card.meegle).toEqual(expected);
+    });
+
+    it.each(outcomes)("a retry still succeeds and shows that the write %s", async (_label, syncResult, expected) => {
+      const { controller } = setup(pmSession, { getByTicket: vi.fn().mockResolvedValueOnce(saved).mockRejectedValue(new Error("db down")) }, syncResult);
+      const result = await controller.retryMeegleSync({ cookieHeader, recordId: "rec_1", body: { baseId: "app_1", tableId: "tbl_1", actionRunId: "run-sync" } });
+      expect(result).toMatchObject({ statusCode: 200, body: { ok: true, data: { meegleSync: syncResult, viewer: { isCreator: true } } } });
+      expect((result.body as { data: typeof saved }).data.card.meegle).toEqual(expected);
+    });
+
+    it("adds no sync state to a card that had no workitem yet", async () => {
+      const { controller } = setup(pmSession, { getByTicket: vi.fn().mockRejectedValue(new Error("db down")) }, { status: "synced", revision: 1 });
+      const result = await controller.saveCard({ cookieHeader, recordId: "rec_1", body: saveBody });
+      expect(result.statusCode).toBe(200);
+      expect((result.body as { data: typeof saved }).data.card).not.toHaveProperty("meegle");
+    });
+  });
+
   it("does not touch Meegle when the save is refused", async () => {
     const { controller, syncDevDescription } = setup(pmSession, { save: vi.fn().mockRejectedValue(new BugCardError("BUG_CARD_LOCKED", "locked")) });
     expect((await controller.saveCard({ cookieHeader, recordId: "rec_1", body: saveBody })).statusCode).toBe(409);
