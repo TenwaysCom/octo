@@ -39,7 +39,9 @@ function fixture(options: { revision?: number; meegle?: Record<string, unknown> 
     linkMeegle: vi.fn(async (_id: string, link: { projectKey: string; typeKey: string; workitemId: string }) => {
       card = { ...card, card: { ...card.card, meegle: { ...link } } } as typeof card;
     }),
-    setMeegleSync: vi.fn(async () => undefined),
+    // Like the real store: a result only counts for the workitem the card is linked to now.
+    setMeegleSync: vi.fn(async (_id: string, target: { workitemId: string }) =>
+      (card.card as { meegle?: { workitemId: string } }).meegle?.workitemId === target.workitemId),
     setMeegleCreatedAt: vi.fn(async () => undefined),
   };
   const client = {
@@ -59,7 +61,7 @@ describe("Dev Description sync", () => {
     expect(written(client)[0]!.fieldKey).toBe("dev_description");
     expect(written(client)[0]!.fieldValue).toContain("—— Bug 卡片 r1");
     expect(written(client)[0]!.fieldValue).toContain("紧急度：P1");
-    expect(store.setMeegleSync).toHaveBeenCalledWith("card-1", { status: "synced", revision: 1 }, "2026-12-21T03:00:00.000Z");
+    expect(store.setMeegleSync).toHaveBeenCalledWith("card-1", expect.objectContaining({ projectKey: "p1", workitemId: "w1" }), { status: "synced", revision: 1 }, "2026-12-21T03:00:00.000Z");
   });
 
   it("keeps what the developers wrote around the old segment", async () => {
@@ -87,7 +89,7 @@ describe("Dev Description sync", () => {
     const { store, client, sync } = fixture({ field });
     expect(await sync.syncTicket({ ticket, masterUserId: "u1" })).toMatchObject({ status: "failed", error: expect.stringContaining("为避免覆盖") });
     expect(client.updateWorkitem).not.toHaveBeenCalled();
-    expect(store.setMeegleSync).toHaveBeenCalledWith("card-1", expect.objectContaining({ status: "failed" }), expect.any(String));
+    expect(store.setMeegleSync).toHaveBeenCalledWith("card-1", expect.objectContaining({ projectKey: "p1", workitemId: "w1" }), expect.objectContaining({ status: "failed" }), expect.any(String));
   });
 
   it.each([
@@ -125,7 +127,7 @@ describe("Dev Description sync", () => {
     const { store, client, sync } = fixture({ fields });
     expect(await sync.syncTicket({ ticket, masterUserId: "u1" })).toMatchObject({ status: "failed", error: expect.stringContaining("为避免覆盖") });
     expect(client.updateWorkitem).not.toHaveBeenCalled();
-    expect(store.setMeegleSync).toHaveBeenCalledWith("card-1", expect.objectContaining({ status: "failed" }), expect.any(String));
+    expect(store.setMeegleSync).toHaveBeenCalledWith("card-1", expect.objectContaining({ projectKey: "p1", workitemId: "w1" }), expect.objectContaining({ status: "failed" }), expect.any(String));
     client.getWorkitemDetails.mockResolvedValueOnce([{ id: "w1", fields: { dev_description: "研发笔记" } }]);
     expect((await sync.syncTicket({ ticket, masterUserId: "u1", force: true })).status).toBe("synced");
     expect(written(client)[0]!.fieldValue.startsWith("研发笔记\n\n")).toBe(true);
@@ -150,7 +152,7 @@ describe("Dev Description sync", () => {
     client.updateWorkitem.mockRejectedValueOnce(new MeegleAPIError("MEEGLE 500", 500));
     expect(await sync.syncTicket({ ticket, masterUserId: "u1" }))
       .toEqual({ status: "failed", errorCode: "MEEGLE_UNAVAILABLE", error: "暂时连不上 Meegle（MEEGLE_UNAVAILABLE）" });
-    expect(store.setMeegleSync).toHaveBeenCalledWith("card-1", { status: "failed", errorCode: "MEEGLE_UNAVAILABLE" }, expect.any(String));
+    expect(store.setMeegleSync).toHaveBeenCalledWith("card-1", expect.objectContaining({ projectKey: "p1", workitemId: "w1" }), { status: "failed", errorCode: "MEEGLE_UNAVAILABLE" }, expect.any(String));
   });
 
   it.each([
@@ -208,7 +210,7 @@ describe("Dev Description sync", () => {
     for (const after of ["", "—— Bug 卡片 r1（Octo 自动生成，请在工作台修改）——"]) {
       const { store, result } = await run(after);
       expect(result).toMatchObject({ status: "failed", error: expect.stringContaining("没有确认") });
-      expect(store.setMeegleSync).not.toHaveBeenCalledWith("card-1", expect.objectContaining({ status: "synced" }), expect.any(String));
+      expect(store.setMeegleSync).not.toHaveBeenCalledWith("card-1", expect.anything(), expect.objectContaining({ status: "synced" }), expect.any(String));
     }
   });
 
@@ -293,6 +295,25 @@ describe("Dev Description sync", () => {
     const { store, sync } = fixture({ meegle: null, ticketLinks: ["https://meegle.example/p9/story/detail/77"] });
     expect(await sync.syncTicket({ ticket, masterUserId: "u1" })).toEqual({ status: "skipped", reason: "no_workitem" });
     expect(store.linkMeegle).not.toHaveBeenCalled();
+  });
+
+  it.each(["succeeds", "fails"])("writes the new workitem when the card is relinked while the old write is under way and %s", async (outcome) => {
+    const { store, client, sync } = fixture();
+    client.updateWorkitem.mockImplementationOnce(async () => {
+      await store.linkMeegle("card-1", { projectKey: "p1", typeKey: BUG_TYPE, workitemId: "w2" });
+      if (outcome === "fails") throw new MeegleAPIError("x", 500);
+      return { confirmed: true };
+    });
+    expect(await sync.syncTicket({ ticket, masterUserId: "u1" })).toEqual({ status: "synced", revision: 1 });
+    expect(client.updateWorkitem.mock.calls.map((call) => (call as unknown[])[2])).toEqual(["w1", "w2"]);
+    expect(store.setMeegleSync).toHaveBeenLastCalledWith("card-1", expect.objectContaining({ workitemId: "w2" }), { status: "synced", revision: 1 }, expect.any(String));
+  });
+
+  it("stops after a few tries when the card keeps being relinked", async () => {
+    const { store, client, sync } = fixture();
+    store.setMeegleSync.mockResolvedValue(false);
+    expect(await sync.syncTicket({ ticket, masterUserId: "u1" })).toMatchObject({ status: "failed", errorCode: "MEEGLE_WORKITEM_CHANGED" });
+    expect(client.updateWorkitem.mock.calls.length).toBeLessThanOrEqual(3);
   });
 
   it("runs two syncs of one card one after the other", async () => {

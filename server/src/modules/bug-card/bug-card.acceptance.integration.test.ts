@@ -216,6 +216,15 @@ run("Bug card / real PostgreSQL acceptance", () => {
     expect(data(retry).card.meegle).toMatchObject({ syncStatus: "synced", syncedRevision: 3 });
     expect(field.value).toContain("r3（");
 
+    // Moved to another workitem: the old "synced" is gone and an ordinary sync writes the card there.
+    field.value = "B 的研发笔记";
+    await store.linkMeegle(cardId, { projectKey: "p-dd", typeKey: MEEGLE_PRODUCTION_BUG_API_NAME, workitemId: "w-dd-b", link: "https://meegle.example/p-dd/production_bug/detail/2" }, NOW);
+    expect((await store.getByTicket(t))?.card.meegle).not.toHaveProperty("syncStatus");
+    const moved = await put("s1", { expectedRevision: 3, content: content({ summary: "EU+UK" }) });
+    expect(data(moved)).toMatchObject({ changed: false, meegleSync: { status: "synced", revision: 3 } });
+    expect(client.updateWorkitem).toHaveBeenLastCalledWith("p-dd", expect.any(String), "w-dd-b", expect.any(Array));
+    expect(field.value).toMatch(/^B 的研发笔记[^]*r3（/);
+
     // After the review the card is locked, so nothing more is written.
     await review("dev", cardId, { revision: 3, verdict: "accurate" });
     const writes = client.updateWorkitem.mock.calls.length;

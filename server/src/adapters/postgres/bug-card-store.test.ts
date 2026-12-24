@@ -206,6 +206,37 @@ describe("PostgresBugCardStore", () => {
     expect((await store.getByTicket(ticket))?.card.meegle?.createdAt).toBe("2026-12-16T16:30:00.000Z");
   });
 
+  it.each([
+    ["workitem", { workitemId: "w-b" }], ["project", { projectKey: "p-b" }], ["type", { typeKey: "story" }],
+  ])("forgets the sync result when the card moves to another %s", async (_label, change) => {
+    const { store } = await setup();
+    const { detail } = await store.save(saveInput());
+    const a = { projectKey: "p-a", typeKey: "bug", workitemId: "w-a" }, b = { ...a, ...change };
+    const now = "2026-12-16T02:00:00.000Z", meegle = async () => (await store.getByTicket(ticket))?.card.meegle;
+    await store.linkMeegle(detail.card.id, { ...a, link: "https://meegle/a" }, now);
+    expect(await store.setMeegleSync(detail.card.id, a, { status: "synced", revision: 1 }, now)).toBe(true);
+    await store.linkMeegle(detail.card.id, { ...b, link: "https://meegle/b" }, now);
+    expect(await meegle()).toEqual({ ...b, link: "https://meegle/b" });
+    // Late answers for the old workitem say nothing about the new one.
+    expect(await store.setMeegleSync(detail.card.id, a, { status: "synced", revision: 1 }, now)).toBe(false);
+    expect(await store.setMeegleSync(detail.card.id, a, { status: "failed", errorCode: "MEEGLE_UNAVAILABLE" }, now)).toBe(false);
+    expect(await meegle()).toEqual({ ...b, link: "https://meegle/b" });
+    // An earlier failure is forgotten too.
+    await store.setMeegleSync(detail.card.id, b, { status: "failed", errorCode: "MEEGLE_UNAVAILABLE" }, now);
+    await store.linkMeegle(detail.card.id, { ...a, link: "https://meegle/a" }, now);
+    expect(await meegle()).toEqual({ ...a, link: "https://meegle/a" });
+  });
+
+  it("keeps the sync result when the same workitem is linked again, also under the type's URL name", async () => {
+    const { store } = await setup();
+    const { detail } = await store.save(saveInput());
+    const target = { projectKey: "p-a", typeKey: "production_bug", workitemId: "w-a" }, now = "2026-12-16T02:00:00.000Z";
+    await store.linkMeegle(detail.card.id, { ...target, link: "l" }, now);
+    await store.setMeegleSync(detail.card.id, target, { status: "synced", revision: 1 }, now);
+    await store.linkMeegle(detail.card.id, { ...target, typeKey: "6932e40429d1cd8aac635c82", link: "l" }, now);
+    expect((await store.getByTicket(ticket))?.card.meegle).toMatchObject({ syncStatus: "synced", syncedRevision: 1 });
+  });
+
   it("links the Meegle workitem without changing the review status", async () => {
     const { store } = await setup();
     const { detail } = await store.save(saveInput());
@@ -214,7 +245,7 @@ describe("PostgresBugCardStore", () => {
     const loaded = await store.getByTicket(ticket);
     expect(loaded?.card).toMatchObject({ status: "open",
       meegle: { workitemId: "wi_1", link: "https://meegle/wi_1", createdAt: "2026-12-16T02:00:00.000Z", syncStatus: "synced", syncedRevision: 1 } });
-    await store.setMeegleSync(detail.card.id, { status: "failed", errorCode: "MEEGLE_ACCESS_DENIED" }, "2026-12-16T03:00:00.000Z");
+    await store.setMeegleSync(detail.card.id, { projectKey: "4c3fv6", typeKey: "bug", workitemId: "wi_1" }, { status: "failed", errorCode: "MEEGLE_ACCESS_DENIED" }, "2026-12-16T03:00:00.000Z");
     expect((await store.getByTicket(ticket))?.card.meegle).toMatchObject({ syncStatus: "failed", syncErrorCode: "MEEGLE_ACCESS_DENIED", syncError: expect.stringContaining("没有这个工作项的权限"), syncedRevision: 1 });
     await expectBugCardError(store.linkMeegle("missing", { projectKey: "p", typeKey: "t", workitemId: "w", link: "l", createdAt: "c" }, "n"), "BUG_CARD_NOT_FOUND");
   });

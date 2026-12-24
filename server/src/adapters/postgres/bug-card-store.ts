@@ -13,14 +13,18 @@ import {
   type CreateBugCardReview,
 } from "../../domain/bug-card.js";
 import { bugCardSyncErrorText, toBugCardSyncErrorCode, type BugCardSyncErrorCode } from "../../domain/bug-card-sync-error.js";
+import { toMeegleWorkitemTypeKey } from "../../domain/meegle-workitem-types.js";
 import { readLarkTicketMeegleLinks } from "../../domain/lark-ticket-fields.js";
 
 export interface BugCardTicketRef { baseId: string; tableId: string; recordId: string }
 export interface BugCardActor { id: string; name: string }
-export interface BugCardMeegleLink {
+export interface BugCardMeegleTarget {
   projectKey: string;
   typeKey: string;
   workitemId: string;
+}
+
+export interface BugCardMeegleLink extends BugCardMeegleTarget {
   link: string;
   /** When Meegle created the workitem; left out while unknown, and the card's own date is used instead. */
   createdAt?: string;
@@ -275,16 +279,26 @@ export class PostgresBugCardStore {
     return { items: filtered.slice(query.offset, query.offset + query.limit), total: filtered.length, counts };
   }
 
-  /** Links the card to the Meegle workitem created from the ticket. The card stays open until a reviewer judges it. */
+  /**
+   * Links the card to a Meegle workitem. The card stays open until a reviewer judges it. The sync result belongs to one
+   * workitem, so moving to another one clears it and the next sync writes the card there.
+   */
   async linkMeegle(cardId: string, meegle: BugCardMeegleLink, now: string): Promise<void> {
-    const card = await this.database.selectFrom("bug_cards").select("id").where("id", "=", cardId).executeTakeFirst();
-    if (!card) throw new BugCardError("BUG_CARD_NOT_FOUND", "卡片不存在。");
-    await this.database.updateTable("bug_cards").set({
-      meegle_project_key: meegle.projectKey, meegle_type_key: meegle.typeKey, meegle_workitem_id: meegle.workitemId,
-      meegle_link: meegle.link, meegle_created_at: meegle.createdAt ?? null,
-      ...(meegle.syncedRevision !== undefined ? { meegle_sync_status: "synced" as const, meegle_synced_revision: meegle.syncedRevision, meegle_sync_error: null } : {}),
-      updated_at: now,
-    }).where("id", "=", cardId).execute();
+    await this.transaction(async (trx) => {
+      const card = await trx.selectFrom("bug_cards").select(["meegle_project_key", "meegle_type_key", "meegle_workitem_id"])
+        .where("id", "=", cardId).forUpdate().executeTakeFirst();
+      if (!card) throw new BugCardError("BUG_CARD_NOT_FOUND", "卡片不存在。");
+      // Older cards hold the type's URL name; that is still the same workitem.
+      const sameWorkitem = card.meegle_project_key === meegle.projectKey && card.meegle_workitem_id === meegle.workitemId
+        && toMeegleWorkitemTypeKey(card.meegle_type_key ?? "") === toMeegleWorkitemTypeKey(meegle.typeKey);
+      await trx.updateTable("bug_cards").set({
+        meegle_project_key: meegle.projectKey, meegle_type_key: meegle.typeKey, meegle_workitem_id: meegle.workitemId,
+        meegle_link: meegle.link, meegle_created_at: meegle.createdAt ?? null,
+        ...(sameWorkitem ? {} : { meegle_sync_status: null, meegle_synced_revision: null, meegle_sync_error: null }),
+        ...(meegle.syncedRevision !== undefined ? { meegle_sync_status: "synced" as const, meegle_synced_revision: meegle.syncedRevision, meegle_sync_error: null } : {}),
+        updated_at: now,
+      }).where("id", "=", cardId).execute();
+    });
   }
 
   /** Stores the workitem's real creation time, unless the card has been linked to another workitem meanwhile. */
@@ -293,11 +307,15 @@ export class PostgresBugCardStore {
       .where("id", "=", cardId).where("meegle_workitem_id", "=", workitemId).execute();
   }
 
-  async setMeegleSync(cardId: string, result: { status: "synced"; revision: number } | { status: "failed"; errorCode: BugCardSyncErrorCode }, now: string): Promise<void> {
-    await this.database.updateTable("bug_cards").set(result.status === "synced"
+  /** Stores the result of writing to `target`. Returns false, storing nothing, when the card has moved to another workitem. */
+  async setMeegleSync(cardId: string, target: BugCardMeegleTarget, result: { status: "synced"; revision: number } | { status: "failed"; errorCode: BugCardSyncErrorCode }, now: string): Promise<boolean> {
+    const updated = await this.database.updateTable("bug_cards").set(result.status === "synced"
       ? { meegle_sync_status: "synced", meegle_synced_revision: result.revision, meegle_sync_error: null, updated_at: now }
       : { meegle_sync_status: "failed", meegle_sync_error: result.errorCode, updated_at: now })
-      .where("id", "=", cardId).execute();
+      .where("id", "=", cardId).where("meegle_project_key", "=", target.projectKey)
+      .where("meegle_type_key", "=", target.typeKey).where("meegle_workitem_id", "=", target.workitemId)
+      .returning("id").execute();
+    return updated.length > 0;
   }
 
   private async detail(db: Kysely<DatabaseSchema>, card: Selectable<DatabaseSchema["bug_cards"]>): Promise<BugCardDetail> {

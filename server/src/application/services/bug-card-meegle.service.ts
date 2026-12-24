@@ -1,6 +1,6 @@
 import { MeegleAPIError, type MeegleClient } from "../../adapters/meegle/meegle-client.js";
 import { richText } from "../../adapters/meegle/meegle-rich-text.js";
-import { PostgresBugCardStore } from "../../adapters/postgres/bug-card-store.js";
+import { PostgresBugCardStore, type BugCardMeegleTarget, type BugCardSummary } from "../../adapters/postgres/bug-card-store.js";
 import { bugCardSegmentStart, isOnlyBugCardSegment, renderBugCardSegment, replaceBugCardSegment } from "../../domain/bug-card-render.js";
 import { BugCardSyncError, bugCardSyncErrorText, type BugCardSyncErrorCode } from "../../domain/bug-card-sync-error.js";
 import { isMeegleProductionBugType, toMeegleWorkitemTypeKey } from "../../domain/meegle-workitem-types.js";
@@ -61,6 +61,12 @@ function syncErrorCode(error: unknown, phase: "read" | "write"): BugCardSyncErro
   }
   if (error instanceof TypeError && error.message === "fetch failed") return "MEEGLE_UNAVAILABLE";
   return "BUG_CARD_SYNC_FAILED";
+}
+
+/** The workitem a card is linked to, exactly as stored, so that a result can be matched against it later. */
+function linkedWorkitem(meegle: BugCardSummary["meegle"]): BugCardMeegleTarget | undefined {
+  return meegle?.projectKey && meegle.typeKey && meegle.workitemId
+    ? { projectKey: meegle.projectKey, typeKey: meegle.typeKey, workitemId: meegle.workitemId } : undefined;
 }
 
 const failedSync = (errorCode: BugCardSyncErrorCode) => ({ status: "failed" as const, errorCode, error: bugCardSyncErrorText(errorCode) });
@@ -135,6 +141,9 @@ export function parseMeegleWorkitemLink(link: string): { projectKey: string; typ
   return match ? { projectKey: match[1]!, typeKey: match[2]!, workitemId: match[3]! } : undefined;
 }
 
+/** How often one sync follows a card that is being moved to another workitem. */
+const MAX_TARGETS = 3;
+
 const chains = new Map<string, Promise<unknown>>();
 
 /** One sync at a time per card, so two quick saves cannot write their revisions out of order. */
@@ -170,8 +179,10 @@ export function createDevDescriptionSync(deps: DevDescriptionSyncDeps = {}) {
         return failedSync("BUG_CARD_LOOKUP_FAILED");
       }
       if (!detail) return { status: "skipped", reason: "no_card" };
-      return serialize(detail.card.id, async () => {
-        const cardId = detail!.card.id;
+      const cardId = detail.card.id;
+      /** One write to the workitem the card is linked to now; "moved" when it was linked to another one meanwhile. */
+      const writeOnce = async (): Promise<DevDescriptionSyncResult | "moved"> => {
+        let target = linkedWorkitem(detail!.card.meegle);
         let phase: "read" | "write" = "read";
         try {
           // A card saved after the workitem was created is linked through the ticket's own Meegle link.
@@ -188,14 +199,15 @@ export function createDevDescriptionSync(deps: DevDescriptionSyncDeps = {}) {
           // Re-read inside the lock: an earlier queued sync may already have written this revision.
           const fresh = (await store.getByTicket(input.ticket)) ?? detail!;
           const meegle = fresh.card.meegle;
-          if (!meegle?.workitemId || !meegle.projectKey || !meegle.typeKey) return { status: "skipped" as const, reason: "no_workitem" as const };
+          target = linkedWorkitem(meegle);
+          if (!meegle || !target) return { status: "skipped" as const, reason: "no_workitem" as const };
           const revision = fresh.card.currentRevision;
           if (!input.force && meegle.syncStatus === "synced" && (meegle.syncedRevision ?? 0) >= revision) {
             return { status: "skipped" as const, reason: "up_to_date" as const };
           }
-          const { projectKey, workitemId } = meegle;
+          const { projectKey, workitemId } = target;
           // Cards linked before this was fixed may hold the URL name.
-          const typeKey = toMeegleWorkitemTypeKey(meegle.typeKey);
+          const typeKey = toMeegleWorkitemTypeKey(target.typeKey);
           const fieldKey = fieldKeyFor(typeKey);
           if (!fieldKey) throw new BugCardSyncError("DEV_DESCRIPTION_NOT_CONFIGURED");
           const client = await createClient(input.masterUserId);
@@ -227,19 +239,29 @@ export function createDevDescriptionSync(deps: DevDescriptionSyncDeps = {}) {
           if (!confirmed && !JSON.stringify(findFieldValue((await readWorkitem()).fields, fieldKey) ?? "").includes(bugCardSegmentStart(revision))) {
             throw new BugCardSyncError("MEEGLE_WRITE_UNCONFIRMED");
           }
-          await store.setMeegleSync(cardId, { status: "synced", revision }, now());
-          return { status: "synced" as const, revision };
+          const stored = await store.setMeegleSync(cardId, target, { status: "synced", revision }, now());
+          return stored ? { status: "synced" as const, revision } : "moved";
         } catch (error) {
           const errorCode = syncErrorCode(error, phase);
           log.error({
             actionRunId, cardId, recordId: input.ticket.recordId, errorCode, message: errorMessage(error),
             statusCode: getErrorStatusCode(error), response: getErrorResponseSummary(error),
           }, "BUG_CARD_SYNC_FAILED");
-          await store.setMeegleSync(cardId, { status: "failed", errorCode }, now()).catch((storeError: unknown) => {
+          // Without a workitem there is nothing to mark as "未同步".
+          const stored = !target || await store.setMeegleSync(cardId, target, { status: "failed", errorCode }, now()).catch((storeError: unknown) => {
             log.error({ actionRunId, cardId, message: errorMessage(storeError) }, "BUG_CARD_SYNC_STATUS_FAILED");
+            return true;
           });
-          return failedSync(errorCode);
+          return stored ? failedSync(errorCode) : "moved";
         }
+      };
+      return serialize(cardId, async () => {
+        for (let attempt = 1; attempt <= MAX_TARGETS; attempt += 1) {
+          const result = await writeOnce();
+          if (result !== "moved") return result;
+          log.warn({ actionRunId, cardId, attempt }, "BUG_CARD_SYNC_TARGET_MOVED");
+        }
+        return failedSync("MEEGLE_WORKITEM_CHANGED");
       });
     },
   };

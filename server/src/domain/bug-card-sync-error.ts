@@ -8,6 +8,7 @@ export const BUG_CARD_SYNC_ERRORS = {
   MEEGLE_AUTH_REQUIRED: "你的 Meegle 授权已失效，请用 Tenways Octo 浏览器插件重新授权",
   MEEGLE_ACCESS_DENIED: "你在 Meegle 里没有这个工作项的权限",
   MEEGLE_WORKITEM_NOT_FOUND: "在 Meegle 找不到这个工作项，可能已被删除",
+  MEEGLE_WORKITEM_CHANGED: "写入期间，卡片关联的 Meegle 工作项变了，请重试同步",
   MEEGLE_RATE_LIMITED: "Meegle 请求太频繁，请过几分钟再试",
   MEEGLE_UNAVAILABLE: "暂时连不上 Meegle",
   MEEGLE_READ_FAILED: "读取 Meegle 工作项失败，可能没有权限或工作项已被删除",
