@@ -22,7 +22,7 @@ describe("bug card workbench link", () => {
 
 const content = parseBugCardContent(sampleBugCard);
 
-function fixture(options: { revision?: number; meegle?: Record<string, unknown> | null; field?: unknown; ticketLink?: string } = {}) {
+function fixture(options: { revision?: number; meegle?: Record<string, unknown> | null; field?: unknown; fields?: Record<string, unknown>; ticketLink?: string } = {}) {
   let card = {
     card: { id: "card-1", ticketNo: "TK-1", currentRevision: options.revision ?? 1,
       ...(options.meegle === null ? {} : { meegle: { projectKey: "p1", typeKey: "6932e40429d1cd8aac635c82", workitemId: "w1", ...options.meegle } }) },
@@ -38,7 +38,7 @@ function fixture(options: { revision?: number; meegle?: Record<string, unknown> 
     setMeegleSync: vi.fn(async () => undefined),
   };
   const client = {
-    getWorkitemDetails: vi.fn(async () => [{ id: "w1", fields: { fields: [{ field_key: "dev_description", field_value: options.field ?? "" }] } }]),
+    getWorkitemDetails: vi.fn(async () => [{ id: "w1", fields: options.fields ?? { fields: [{ field_key: "dev_description", field_value: "field" in options ? options.field : "" }] } }]),
     updateWorkitem: vi.fn(async () => ({})),
   };
   const sync = createDevDescriptionSync({ store: store as never, createClient: async () => client as never, fieldKeyForType: () => "dev_description", now: () => "2026-12-21T03:00:00.000Z" });
@@ -93,6 +93,37 @@ describe("Dev Description sync", () => {
     const { client, sync } = fixture({ revision: 2, field });
     expect((await sync.syncTicket({ ticket, masterUserId: "u1" })).status).toBe("synced");
     expect(written(client)[0]!.fieldValue.startsWith("—— Bug 卡片 r2")).toBe(true);
+  });
+
+  it.each([
+    ["a field map", { dev_description: "研发笔记" }],
+    ["a nested field map", { fields: { dev_description: "研发笔记" } }],
+    ["a nested pair array", { fields: { fields: [{ field_key: "dev_description", field_value: "研发笔记" }] } }],
+    ["key / value pairs", { work_item_fields: [{ key: "dev_description", value: "研发笔记" }] }],
+  ])("keeps the developers' notes when Meegle returns %s", async (_label, fields) => {
+    const { client, sync } = fixture({ fields });
+    expect((await sync.syncTicket({ ticket, masterUserId: "u1" })).status).toBe("synced");
+    expect(written(client)[0]!.fieldValue.startsWith("研发笔记\n\n—— Bug 卡片 r1")).toBe(true);
+  });
+
+  it.each([
+    ["the field is not in the pair array", { fields: [{ field_key: "other", field_value: "x" }] }],
+    ["the field is not in the map", { other: "x" }],
+    ["there are no fields at all", {}],
+    ["the pair has no value", { fields: [{ field_key: "dev_description" }] }],
+    ["the map entry is undefined", { dev_description: undefined }],
+    ["the value is a number", { dev_description: 5 }],
+    ["the value is an object of an unknown shape", { dev_description: {} }],
+    ["the rich text has no words but is not empty", { dev_description: { doc_text: "", is_empty: false } }],
+    ["the rich text says empty but has words", { dev_description: { doc_text: "研发笔记", is_empty: true } }],
+  ])("writes nothing when %s, and can be retried", async (_label, fields) => {
+    const { store, client, sync } = fixture({ fields });
+    expect(await sync.syncTicket({ ticket, masterUserId: "u1" })).toMatchObject({ status: "failed", error: expect.stringContaining("为避免覆盖") });
+    expect(client.updateWorkitem).not.toHaveBeenCalled();
+    expect(store.setMeegleSync).toHaveBeenCalledWith("card-1", expect.objectContaining({ status: "failed" }), expect.any(String));
+    client.getWorkitemDetails.mockResolvedValueOnce([{ id: "w1", fields: { dev_description: "研发笔记" } }]);
+    expect((await sync.syncTicket({ ticket, masterUserId: "u1", force: true })).status).toBe("synced");
+    expect(written(client)[0]!.fieldValue.startsWith("研发笔记\n\n")).toBe(true);
   });
 
   it("writes only a higher revision, and writes again on a manual retry", async () => {

@@ -51,8 +51,39 @@ export function toDevDescriptionFieldValue(text: string): unknown {
   return text;
 }
 
-const isBlank = (value: unknown): boolean => value === null || value === undefined || value === false
-  || (typeof value === "string" ? !value.trim() || value.trim() === "[]" : typeof value === "object" && Object.values(value).every(isBlank));
+const asRecord = (value: unknown): Record<string, unknown> | undefined =>
+  value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+
+const isBlank = (value: unknown): boolean => value === null || value === undefined
+  || (typeof value === "string" ? !value.trim() || value.trim() === "[]" : Array.isArray(value) && value.length === 0);
+
+/** Only a value Meegle clearly gives as empty. Anything else without words (a picture, an unknown shape) is not. */
+function isEmptyFieldValue(value: unknown): boolean {
+  const doc = asRecord(value);
+  if (!doc) return value !== undefined && isBlank(value);
+  if (doc.is_empty === false) return false;
+  if (doc.is_empty === true) return isBlank(doc.doc_text);
+  const contents = ["value", "doc", "doc_text", "doc_html"].filter((key) => Object.hasOwn(doc, key));
+  return contents.length > 0 && contents.every((key) => isBlank(doc[key]));
+}
+
+/**
+ * The field's raw value, from an array of pairs (`field_key`/`field_value` or `key`/`value`) or a map by field
+ * key, either one possibly nested under `fields`. Undefined means Meegle did not give it, which is not "empty".
+ */
+function findFieldValue(container: unknown, fieldKey: string, depth = 0): unknown {
+  if (Array.isArray(container)) {
+    const pair = container.map(asRecord).find((item) => (item?.field_key ?? item?.key) === fieldKey);
+    return pair && Object.hasOwn(pair, "field_value") ? pair.field_value : pair?.value;
+  }
+  const map = asRecord(container);
+  if (!map || depth > 3) return undefined;
+  if (map[fieldKey] !== undefined) return map[fieldKey];
+  const nested = findFieldValue(map.fields, fieldKey, depth + 1);
+  return nested !== undefined ? nested : findFieldValue(map.work_item_fields, fieldKey, depth + 1);
+}
+
+const UNREAD_FIELD = "没有读到 Meegle 里 Dev Description 的现有内容，为避免覆盖研发写的内容，这次没有写入。可以稍后重试；一直这样，请检查字段配置和权限。";
 
 /** A string that is really a serialized rich-text document: text cannot simply be added to it. */
 function isSerializedDocument(value: string): boolean {
@@ -61,18 +92,20 @@ function isSerializedDocument(value: string): boolean {
 }
 
 /**
- * The developers' own text in the field. Writing replaces the whole field, so when a formatted value cannot be
- * put back exactly as it was this throws, and nothing is written.
+ * The developers' own text in the field. Writing replaces the whole field, so when the value was not read, or a
+ * formatted value cannot be put back exactly as it was, this throws and nothing is written.
  */
 function readFieldText(value: unknown): string {
   if (typeof value === "string" && !isSerializedDocument(value)) return value;
-  if (isBlank(value) || (value as { is_empty?: unknown }).is_empty === true) return "";
+  if (value === undefined) throw new Error(UNREAD_FIELD);
+  if (isEmptyFieldValue(value)) return "";
   const wrapped = (value as { value?: unknown }).value;
   if (typeof wrapped === "string" && Object.keys(value as object).length === 1 && !isSerializedDocument(wrapped)) return wrapped;
   const plain = (value as { doc_text?: unknown }).doc_text;
   const text = typeof plain === "string" ? plain : richText(value);
   // Only our own card in there, with no picture or file added: safe to write the new one over it.
   if (isOnlyBugCardSegment(text) && !/<img|image|picture|video|attachment/i.test(JSON.stringify(value))) return "";
+  if (!text.trim()) throw new Error(UNREAD_FIELD);
   throw new Error("Dev Description 里已有带格式的内容，为避免覆盖研发写的内容，这次没有写入。请手动把卡片内容贴进去。");
 }
 
@@ -136,16 +169,14 @@ export function createDevDescriptionSync(deps: DevDescriptionSyncDeps = {}) {
           const client = await createClient(input.masterUserId);
           const [workitem] = await client.getWorkitemDetails(meegle.projectKey, meegle.typeKey, [meegle.workitemId]);
           if (!workitem) throw new Error("在 Meegle 找不到这个工作项。");
-          const pairs = (workitem.fields as { fields?: unknown }).fields;
-          const pair = Array.isArray(pairs)
-            ? (pairs as Array<Record<string, unknown>>).find((item) => item?.field_key === fieldKey) : undefined;
+          const developersText = readFieldText(findFieldValue(workitem.fields, fieldKey));
           const priority = await store.findTicketPriority(input.ticket);
           const segment = renderBugCardSegment({
             content: fresh.current.content, revision, ...(fresh.card.ticketNo ? { ticketNo: fresh.card.ticketNo } : {}), ...(priority ? { priority } : {}),
             savedByName: fresh.current.savedByName, savedAt: fresh.current.savedAt,
             ...(buildBugCardWorkbenchUrl(input.ticket) ? { workbenchUrl: buildBugCardWorkbenchUrl(input.ticket)! } : {}),
           });
-          const text = replaceBugCardSegment(readFieldText(pair?.field_value), segment);
+          const text = replaceBugCardSegment(developersText, segment);
           await client.updateWorkitem(meegle.projectKey, meegle.typeKey, meegle.workitemId, [{ fieldKey, fieldValue: toDevDescriptionFieldValue(text) }]);
           await store.setMeegleSync(cardId, { status: "synced", revision }, now());
           return { status: "synced" as const, revision };
