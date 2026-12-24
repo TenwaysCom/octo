@@ -1383,9 +1383,6 @@ export async function ensureBugCardSchema(db: Kysely<DatabaseSchema>): Promise<v
   await db.schema.createIndex("bug_card_reviews_card").ifNotExists()
     .on("bug_card_reviews").columns(["card_id", "reviewed_at"]).execute();
   await sql.raw("ALTER TABLE bug_card_reviews ADD COLUMN IF NOT EXISTS reviewer_role text").execute(db);
-  // 2026-12-18 redesign: P0 exemptions are gone and a card is either open or reviewed.
-  await sql.raw("DROP TABLE IF EXISTS bug_card_p0_exemptions").execute(db);
-  await sql.raw("UPDATE bug_cards SET status = 'open' WHERE status IN ('draft', 'submitted')").execute(db);
 }
 
 export async function resetPostgresDatabase(db: Kysely<DatabaseSchema>): Promise<void> {

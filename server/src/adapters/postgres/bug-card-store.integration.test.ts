@@ -158,23 +158,26 @@ run("Bug card / isolated PostgreSQL integration", () => {
     }
   });
 
-  it("migrates cards from the old draft/submitted states and drops the P0 exemption table", async () => {
-    const baseId = `mig-${randomUUID().slice(0, 8)}`;
+  it("keeps existing rows untouched when the service starts again, including tables it no longer uses", async () => {
+    const baseId = `boot-${randomUUID().slice(0, 8)}`;
     const base = { base_id: baseId, table_id: "table", ticket_no: null, current_revision: 1, created_by_user_id: "u", created_by_name: "U",
       meegle_project_key: null, meegle_type_key: null, meegle_workitem_id: null, meegle_link: null, meegle_created_at: null,
       meegle_sync_status: null, meegle_sync_error: null, meegle_synced_revision: null, created_at: "2026-12-01T00:00:00.000Z", updated_at: "2026-12-01T00:00:00.000Z" };
     try {
-      // The old schema's statuses are not in the new type; insert them as the old code did.
-      for (const status of ["draft", "submitted", "reviewed"]) {
+      await sql.raw("CREATE TABLE IF NOT EXISTS bug_card_p0_exemptions (id text PRIMARY KEY, reason text NOT NULL)").execute(db);
+      await sql`INSERT INTO bug_card_p0_exemptions VALUES (${baseId}, '线上中断，先修')`.execute(db);
+      for (const status of ["draft", "open", "reviewed"]) {
         await db.insertInto("bug_cards").values({ ...base, id: randomUUID(), record_id: status, status: status as never }).execute();
       }
       await ensurePostgresSchema(db);
+      await ensurePostgresSchema(db);
+      const kept = await sql<{ reason: string }>`SELECT reason FROM bug_card_p0_exemptions WHERE id = ${baseId}`.execute(db);
+      expect(kept.rows).toEqual([{ reason: "线上中断，先修" }]);
       const rows = await db.selectFrom("bug_cards").select(["record_id", "status"]).where("base_id", "=", baseId).orderBy("record_id").execute();
-      expect(rows).toEqual([{ record_id: "draft", status: "open" }, { record_id: "reviewed", status: "reviewed" }, { record_id: "submitted", status: "open" }]);
-      const gone = await sql<{ name: string | null }>`SELECT to_regclass('bug_card_p0_exemptions') AS name`.execute(db);
-      expect(gone.rows[0]?.name).toBeNull();
+      expect(rows).toEqual([{ record_id: "draft", status: "draft" }, { record_id: "open", status: "open" }, { record_id: "reviewed", status: "reviewed" }]);
     } finally {
       await db.deleteFrom("bug_cards").where("base_id", "=", baseId).execute();
+      await sql.raw("DROP TABLE IF EXISTS bug_card_p0_exemptions").execute(db);
     }
   }, 30_000);
 });
