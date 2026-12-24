@@ -241,6 +241,7 @@ export type BugCardErrorCode =
   | "BUG_CARD_REVISION_STALE"
   | "BUG_CARD_LOCKED"
   | "BUG_CARD_NOT_FOUND"
+  | "BUG_CARD_NOT_APPLICABLE"
   | "BUG_CARD_ACTION_RUN_CONFLICT";
 
 const BUG_CARD_ERROR_STATUS: Record<BugCardErrorCode, number> = {
@@ -251,8 +252,14 @@ const BUG_CARD_ERROR_STATUS: Record<BugCardErrorCode, number> = {
   BUG_CARD_REVISION_STALE: 409,
   BUG_CARD_LOCKED: 409,
   BUG_CARD_NOT_FOUND: 404,
+  BUG_CARD_NOT_APPLICABLE: 409,
   BUG_CARD_ACTION_RUN_CONFLICT: 409,
 };
+
+/** Only a Bug ticket may have a card (decision log R15). Lark labels it "Bug" and Octo maps it to Production Bug; both count. */
+export function isBugIssueType(issueType: string | undefined): boolean {
+  return ["bug", "production bug"].includes(issueType?.trim().toLowerCase() ?? "");
+}
 
 export class BugCardError extends Error {
   readonly statusCode: number;

@@ -66,6 +66,29 @@ describe("bug card controller", () => {
       .toMatchObject({ statusCode: 200, body: { ok: true, data: { card: { id: "card-1" }, meegleSync: { errorCode: "BUG_CARD_LOOKUP_FAILED" } } } });
   });
 
+  it.each(["Bug", "Production Bug", " production bug "])("saves a card for a ticket whose Issue type is %j", async (type) => {
+    const { controller, store } = setup(pmSession, { findTicketIssueType: vi.fn().mockResolvedValue(type) });
+    expect((await controller.saveCard({ cookieHeader, recordId: "rec_1", body: saveBody })).statusCode).toBe(200);
+    expect(store.findTicketIssueType).toHaveBeenCalledWith({ baseId: "app_1", tableId: "tbl_1", recordId: "rec_1" });
+  });
+
+  it.each([["is not synced or has no type", undefined], ["is a User Story", "User Story"], ["only mentions Bug", "Bug fix request"]])(
+    "refuses to save a card when the ticket %s", async (_label, type) => {
+      const { controller, store, syncDevDescription } = setup(pmSession, { findTicketIssueType: vi.fn().mockResolvedValue(type) });
+      expect(await controller.saveCard({ cookieHeader, recordId: "rec_1", body: saveBody }))
+        .toMatchObject({ statusCode: 409, body: { ok: false, error: { errorCode: "BUG_CARD_NOT_APPLICABLE", actionRunId: "run-1" } } });
+      expect(store.save).not.toHaveBeenCalled();
+      expect(syncDevDescription).not.toHaveBeenCalled();
+    });
+
+  it("refuses to save when the ticket's type cannot be read", async () => {
+    const { controller, store } = setup(pmSession, { findTicketIssueType: vi.fn().mockRejectedValue(new Error("db 10.0.0.1")) });
+    const result = await controller.saveCard({ cookieHeader, recordId: "rec_1", body: saveBody });
+    expect(result).toMatchObject({ statusCode: 500, body: { error: { errorCode: "BUG_CARD_REQUEST_FAILED" } } });
+    expect(JSON.stringify(result)).not.toContain("10.0.0.1");
+    expect(store.save).not.toHaveBeenCalled();
+  });
+
   it("does not touch Meegle when the save is refused", async () => {
     const { controller, syncDevDescription } = setup(pmSession, { save: vi.fn().mockRejectedValue(new BugCardError("BUG_CARD_LOCKED", "locked")) });
     expect((await controller.saveCard({ cookieHeader, recordId: "rec_1", body: saveBody })).statusCode).toBe(409);

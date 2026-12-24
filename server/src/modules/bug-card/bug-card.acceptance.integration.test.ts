@@ -34,7 +34,16 @@ run("Bug card / real PostgreSQL acceptance", () => {
   const run1 = Date.now().toString(36);
   const ticket = (name: string) => ({ baseId: `acc-${run1}`, tableId: "tbl", recordId: `${name}-${run1}` });
   const q = (t: { baseId: string; tableId: string }) => ({ baseId: t.baseId, tableId: t.tableId });
-  const save = (as: string, t: ReturnType<typeof ticket>, body: Record<string, unknown>) =>
+  /** The ticket as synced from Lark; a card can only be saved for a synced Bug. */
+  const syncTicket = (t: ReturnType<typeof ticket>, issueType = "Bug") => db.insertInto("lark_base_ticket_syncs").values({
+    base_id: t.baseId, table_id: t.tableId, record_id: t.recordId, title: "Ticket", ticket_status: "Open", fields_json: "{}", shared_url: null,
+    created_time: NOW, source_updated_at: NOW, synced_at: NOW, last_seen_at: NOW, stale: false, issue_type: issueType,
+  }).onConflict((oc) => oc.columns(["base_id", "table_id", "record_id"]).doNothing()).execute();
+  const save = async (as: string, t: ReturnType<typeof ticket>, body: Record<string, unknown>) => {
+    await syncTicket(t);
+    return saveOnly(as, t, body);
+  };
+  const saveOnly = (as: string, t: ReturnType<typeof ticket>, body: Record<string, unknown>) =>
     controller.saveCard({ cookieHeader: cookie(as), recordId: t.recordId, body: { baseId: t.baseId, tableId: t.tableId, actionRunId: `run-${Math.random()}`, ...body } });
   const review = (as: string, cardId: string, body: Record<string, unknown>) =>
     controller.createReview({ cookieHeader: cookie(as), cardId, body: { actionRunId: `rev-${Math.random()}`, ...body } });
@@ -74,7 +83,16 @@ run("Bug card / real PostgreSQL acceptance", () => {
     expect([missing.statusCode, errorOf(missing)]).toEqual([400, "BUG_CARD_INVALID"]);
     const secret = await save("s1", ticket("secret"), { expectedRevision: 0, content: content({ summary: "连 postgres://odoo:s3cret@db:5432/prod" }) });
     expect([secret.statusCode, errorOf(secret)]).toEqual([422, "BUG_CARD_SENSITIVE_CONTENT"]);
-    expect((await load("s1", ticket("secret"))).body).toEqual({ ok: true, data: { card: null, ticketIssueType: null } });
+    expect((await load("s1", ticket("secret"))).body).toEqual({ ok: true, data: { card: null, ticketIssueType: "Bug" } });
+
+    // Only a synced Bug may have a card, also when the API is called directly.
+    const unknown = ticket("unknown"), story = ticket("story");
+    await syncTicket(story, "User Story");
+    for (const refused of [unknown, story]) {
+      const result = await saveOnly("s1", refused, { expectedRevision: 0, content: content() });
+      expect([result.statusCode, errorOf(result)]).toEqual([409, "BUG_CARD_NOT_APPLICABLE"]);
+      expect(data(await load("s1", refused)).card).toBeNull();
+    }
   });
 
   it("login and role checks (401 / 403)", async () => {
@@ -174,6 +192,7 @@ run("Bug card / real PostgreSQL acceptance", () => {
 
   it("writes the card into Dev Description on save, keeps developer text, and recovers after a failure (AC3)", async () => {
     const t = ticket("devdesc");
+    await syncTicket(t);
     const field = { value: "" };
     const client = {
       getWorkitemDetails: vi.fn(async () => [{ id: "w-dd", fields: { fields: [{ field_key: "dev_description", field_value: field.value }] } }]),

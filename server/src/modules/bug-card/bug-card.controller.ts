@@ -10,6 +10,7 @@ import {
   bugCardTicketQuerySchema,
   createBugCardReviewSchema,
   hashBugCardContent,
+  isBugIssueType,
   parseBugCardContent,
   saveBugCardSchema,
 } from "../../domain/bug-card.js";
@@ -136,15 +137,19 @@ export function createBugCardController(deps: {
         const body = saveBugCardSchema.parse(input.body);
         const content = parseBugCardContent(body.content);
         assertNoSensitiveContent(content);
+        const ticket = { baseId: body.baseId, tableId: body.tableId, recordId: input.recordId };
+        // A failed lookup throws, so nothing is saved for a ticket Octo cannot vouch for.
+        if (!isBugIssueType(await getStore().findTicketIssueType(ticket))) {
+          throw new BugCardError("BUG_CARD_NOT_APPLICABLE", "只有已同步到 Octo、且 Issue 类型为 Bug 的工单能保存 Bug 卡片。");
+        }
         const result = await getStore().save({
-          ticket: { baseId: body.baseId, tableId: body.tableId, recordId: input.recordId },
+          ticket,
           ...(body.ticketNo ? { ticketNo: body.ticketNo } : {}),
           expectedRevision: body.expectedRevision, content, contentHash: hashBugCardContent(content),
           ...(body.sourceSessionId ? { sourceSessionId: body.sourceSessionId } : {}),
           actor: auth.actor, now: now(),
         });
         // The card is saved either way; Meegle only learns about it afterwards and a failure is shown on the card.
-        const ticket = { baseId: body.baseId, tableId: body.tableId, recordId: input.recordId };
         const meegleSync = await syncDevDescription({ ticket, masterUserId: auth.actor.id, actionRunId: body.actionRunId });
         const detail = meegleSync.status === "skipped" ? result.detail : (await getStore().getByTicket(ticket).catch(() => undefined)) ?? result.detail;
         return { statusCode: 200, body: { ok: true as const, data: { ...detail, changed: result.changed, meegleSync, actionRunId: body.actionRunId } } };
