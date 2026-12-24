@@ -137,9 +137,11 @@ export class PlatformDataService {
     };
   }
 
-  async getMeegleDocumentLinks(query: MeegleWorkitemSyncRef & { mode: "access" | "scan" }, masterUserId: string, actionRunId: string) {
+  async getMeegleDocumentLinks(query: MeegleWorkitemSyncRef & { mode: "access" | "visible" | "scan" }, masterUserId: string, actionRunId: string) {
     const { mode, ...ref } = query;
     if (isMeegleSprintType(ref.workItemTypeKey) || !await this.syncStore.hasMeegleWorkitem(ref)) return;
+    // A team snapshot requires permission to view the tracked item, not a personal scanning credential.
+    if (mode === "visible") return { ...ref, mode } as const;
     return readDocumentLinks(ref, mode, masterUserId, actionRunId, this.meeglePreviewDeps);
   }
 

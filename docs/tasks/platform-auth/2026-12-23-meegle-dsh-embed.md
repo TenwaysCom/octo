@@ -2,9 +2,9 @@
 title: "Meegle 工作项内嵌 DSH 免登"
 module: "platform-auth"
 status: in_progress
-requirement_version: 5
+requirement_version: 7
 created_on: 2026-12-23
-updated_on: 2026-12-23
+updated_on: 2026-12-24
 closed_on: null
 owner: TBD
 related:
@@ -33,11 +33,14 @@ related:
 - `POST /internal/dsh/meegle/login` 只供 DSH 服务访问。部署时限制在回环或受保护的 HTTPS 内网。仅存短期会话摘要，最长 30 分钟。每次认证核对原绑定。浏览器使用 DSH 网关签发的独立分区 Cookie。
 - 独立的 `/api/web/meegle-bind` 页面要求已通过 Lark 验证的普通 Web 登录。五分钟内仅可确认通讯录已匹配的待绑定身份，写入条件排除已有绑定。GET 不绑定，POST 核对来源。待绑定请求只保存在当前进程中。
 
+- r7 的关联文档接口新增 `visible` 模式，仅核对 Web 身份、Meegle 模块和已同步的工作项，返回标识。DSH 同时核对团队来源和单据范围。有权查看单据的成员共用列表并可编辑标题。只有首次解析和手动刷新需要 `scan`，沿用发起人的 Meegle 读取授权。
+
 ## 进展记录
 
 | 日期 | 需求版本 | 状态 | 结果与证据 | 未验证边界 |
 | --- | --- | --- | --- | --- |
 | 2026-12-23 | r5 | in_progress | Octo 服务构建和 36 项测试通过 | 真实租户、正式代理和 LPM 安装待联调 |
+| 2026-12-24 | r7 | in_progress | 增加共享列表的单据可见性检查和回归断言 | 未运行本轮新增用例，未部署 |
 
 ## 验证
 

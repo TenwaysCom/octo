@@ -200,10 +200,10 @@ export const meegleWorkitemPreviewQuerySchema = meegleWorkitemRefSchema.extend({
 
 export const meegleDocumentQuerySchema = meegleWorkitemPreviewQuerySchema
   .omit({ comments: true, tickets: true, documents: true })
-  .extend({ mode: z.enum(["access", "scan"]) }).strict();
+  .extend({ mode: z.enum(["access", "visible", "scan"]) }).strict();
 
 export const meegleDocumentResponseSchema = z.union([
-  meegleWorkitemRefSchema.extend({ mode: z.literal("access") }).strict(),
+  meegleWorkitemRefSchema.extend({ mode: z.enum(["access", "visible"]) }).strict(),
   meegleWorkitemRefSchema.extend({
     mode: z.literal("scan"),
     partial: z.boolean(),
