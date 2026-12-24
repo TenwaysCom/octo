@@ -123,16 +123,27 @@ export function renderBugCardSegment(input: RenderBugCardInput): string {
 }
 
 /**
+ * The first complete segment: a start marker and the end marker that follows it with no other start marker in
+ * between. A start that lost its end is skipped, because what follows it may be the developers' own notes.
+ */
+function findBugCardSegment(text: string): { start: number; end: number } | undefined {
+  const starts = [...text.matchAll(new RegExp(BUG_CARD_SEGMENT_START_PATTERN, "g"))].map((match) => match.index);
+  for (const [index, start] of starts.entries()) {
+    const endAt = text.indexOf(BUG_CARD_SEGMENT_END, start);
+    if (endAt < 0) return undefined;
+    if (endAt < (starts[index + 1] ?? Infinity)) return { start, end: endAt + BUG_CARD_SEGMENT_END.length };
+  }
+  return undefined;
+}
+
+/**
  * Puts the segment into the field's current text. A complete marker pair is replaced in place; when the pair
  * is missing or broken (the developers deleted a marker) the segment is appended to the end, and the
  * developers' text stays exactly as it was.
  */
 export function replaceBugCardSegment(current: string, segment: string): string {
-  const start = BUG_CARD_SEGMENT_START_PATTERN.exec(current);
-  if (start) {
-    const endAt = current.indexOf(BUG_CARD_SEGMENT_END, start.index);
-    if (endAt >= 0) return current.slice(0, start.index) + segment + current.slice(endAt + BUG_CARD_SEGMENT_END.length);
-  }
+  const found = findBugCardSegment(current);
+  if (found) return current.slice(0, found.start) + segment + current.slice(found.end);
   const base = current.replace(/\s+$/, "");
   return base ? `${base}\n\n${segment}` : segment;
 }
@@ -140,6 +151,6 @@ export function replaceBugCardSegment(current: string, segment: string): string 
 /** True when the text is one Bug card segment and nothing else. */
 export function isOnlyBugCardSegment(text: string): boolean {
   const trimmed = text.trim();
-  return BUG_CARD_SEGMENT_START_PATTERN.exec(trimmed)?.index === 0
-    && trimmed.indexOf(BUG_CARD_SEGMENT_END) === trimmed.length - BUG_CARD_SEGMENT_END.length;
+  const found = findBugCardSegment(trimmed);
+  return found?.start === 0 && found.end === trimmed.length;
 }

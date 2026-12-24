@@ -1,4 +1,4 @@
-import { bugCardSegmentStart, BUG_CARD_SEGMENT_END, renderBugCardSegment, replaceBugCardSegment, type RenderBugCardInput } from "./bug-card-render.js";
+import { bugCardSegmentStart, BUG_CARD_SEGMENT_END, isOnlyBugCardSegment, renderBugCardSegment, replaceBugCardSegment, type RenderBugCardInput } from "./bug-card-render.js";
 import { parseBugCardContent } from "./bug-card.js";
 import { bugCardWith, leanBugCard, minimalBugCard, sampleBugCard } from "./bug-card-fixtures.js";
 
@@ -110,5 +110,18 @@ describe("replacing the Octo segment", () => {
     const next = replaceBugCardSegment(broken, r3);
     expect(next.startsWith(broken.replace(/\s+$/, ""))).toBe(true);
     expect(next.endsWith(r3)).toBe(true);
+  });
+
+  it("keeps the developers' notes over repeated syncs after an end marker was lost", () => {
+    const broken = `${bugCardSegmentStart(1)}\n旧卡片\n研发笔记：不能删`;
+    const once = replaceBugCardSegment(broken, r2);
+    expect(once).toBe(`${broken}\n\n${r2}`);
+    expect(replaceBugCardSegment(once, r3)).toBe(`${broken}\n\n${r3}`);
+    expect(replaceBugCardSegment(`${once}\n\n后面的结论`, r3)).toBe(`${broken}\n\n${r3}\n\n后面的结论`);
+  });
+
+  it("does not take a broken segment, notes and a complete segment for our card alone", () => {
+    expect(isOnlyBugCardSegment(r2)).toBe(true);
+    expect(isOnlyBugCardSegment(`${bugCardSegmentStart(1)}\n旧卡片\n研发笔记：不能删\n\n${r2}`)).toBe(false);
   });
 });
