@@ -27,6 +27,19 @@ export const LARK_TICKET_SEMANTIC_FIELDS = Object.keys(
 export const LARK_TICKET_CLOSED_AT_FIELD = "关闭时间";
 export const LARK_TICKET_DESCRIPTION_FIELD_CANDIDATES = ["Details Description", "Issue Description"];
 export const LARK_TICKET_MESSAGE_LINK_FIELD_CANDIDATES = ["Lark Message Link", "Message Link", "Thread Link", "Chat Link", "lark_message_link"];
+export const LARK_TICKET_MEEGLE_LINK_FIELD_CANDIDATES = ["meegle链接", "Meegle Link", "meegleLink"];
+
+/** Every link in the ticket's Meegle link field, in order; one ticket may have a Story and a Bug. */
+export function readLarkTicketMeegleLinks(fields: Record<string, unknown>): string[] {
+  const collect = (value: unknown): string[] => {
+    if (typeof value === "string") return value.match(/https?:\/\/[^\s"'<>)\],，]+/gi) ?? [];
+    if (Array.isArray(value)) return value.flatMap(collect);
+    if (!value || typeof value !== "object") return [];
+    const item = value as Record<string, unknown>;
+    return collect(item.link ?? item.url ?? item.text ?? item.value);
+  };
+  return [...new Set(LARK_TICKET_MEEGLE_LINK_FIELD_CANDIDATES.flatMap((name) => collect(fields[name])))];
+}
 
 // Title candidates shared by the sync upsert and the field-update projection.
 export const LARK_TICKET_TITLE_FIELD_CANDIDATES = [

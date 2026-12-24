@@ -2,7 +2,7 @@ import type { MeegleClient } from "../../adapters/meegle/meegle-client.js";
 import { richText } from "../../adapters/meegle/meegle-rich-text.js";
 import { PostgresBugCardStore } from "../../adapters/postgres/bug-card-store.js";
 import { bugCardSegmentStart, isOnlyBugCardSegment, renderBugCardSegment, replaceBugCardSegment } from "../../domain/bug-card-render.js";
-import { isMeegleProductionBugType } from "../../domain/meegle-workitem-types.js";
+import { isMeegleProductionBugType, toMeegleWorkitemTypeKey } from "../../domain/meegle-workitem-types.js";
 import { logger } from "../../logger.js";
 import { getDevDescriptionFieldKey } from "../../modules/lark-base/lark-base-workflow-config.js";
 import { createMeegleClientForMasterUser } from "./meegle-apply.service.js";
@@ -33,7 +33,7 @@ export type DevDescriptionSyncResult =
   | { status: "skipped"; reason: "no_card" | "no_workitem" | "up_to_date" }
   | { status: "failed"; error: string; revision?: number };
 
-type SyncStore = Pick<PostgresBugCardStore, "getByTicket" | "setMeegleSync" | "linkMeegle" | "findTicketMeegleLink" | "findTicketPriority">;
+type SyncStore = Pick<PostgresBugCardStore, "getByTicket" | "setMeegleSync" | "linkMeegle" | "findTicketMeegleLinks" | "findTicketPriority">;
 type SyncClient = Pick<MeegleClient, "getWorkitemDetails" | "updateWorkitem">;
 
 export interface DevDescriptionSyncDeps {
@@ -150,10 +150,13 @@ export function createDevDescriptionSync(deps: DevDescriptionSyncDeps = {}) {
         try {
           // A card saved after the workitem was created is linked through the ticket's own Meegle link.
           if (!detail!.card.meegle?.workitemId) {
-            const link = await store.findTicketMeegleLink(input.ticket);
-            const parsed = link ? parseMeegleWorkitemLink(link) : undefined;
-            if (!parsed || !isMeegleProductionBugType(parsed.typeKey)) return { status: "skipped" as const, reason: "no_workitem" as const };
-            await store.linkMeegle(cardId, { ...parsed, link: link!, createdAt: now() }, now());
+            const bug = (await store.findTicketMeegleLinks(input.ticket))
+              .map((link) => ({ link, ...parseMeegleWorkitemLink(link) }))
+              .find((item) => item.typeKey && isMeegleProductionBugType(item.typeKey));
+            if (!bug?.projectKey || !bug.typeKey || !bug.workitemId) return { status: "skipped" as const, reason: "no_workitem" as const };
+            await store.linkMeegle(cardId, {
+              projectKey: bug.projectKey, typeKey: toMeegleWorkitemTypeKey(bug.typeKey), workitemId: bug.workitemId, link: bug.link, createdAt: now(),
+            }, now());
             detail = await store.getByTicket(input.ticket) ?? detail;
           }
           // Re-read inside the lock: an earlier queued sync may already have written this revision.
@@ -164,10 +167,12 @@ export function createDevDescriptionSync(deps: DevDescriptionSyncDeps = {}) {
           if (!input.force && meegle.syncStatus === "synced" && (meegle.syncedRevision ?? 0) >= revision) {
             return { status: "skipped" as const, reason: "up_to_date" as const };
           }
-          const fieldKey = fieldKeyFor(meegle.typeKey);
+          const { projectKey, workitemId } = meegle;
+          // Cards linked before this was fixed may hold the URL name.
+          const typeKey = toMeegleWorkitemTypeKey(meegle.typeKey);
+          const fieldKey = fieldKeyFor(typeKey);
           if (!fieldKey) throw new Error("没有配置 Dev Description 字段（devDescriptionField 或 MEEGLE_DEV_DESCRIPTION_FIELD_KEY）。");
           const client = await createClient(input.masterUserId);
-          const { projectKey, typeKey, workitemId } = meegle;
           const readField = async () => {
             const [workitem] = await client.getWorkitemDetails(projectKey, typeKey, [workitemId]);
             if (!workitem) throw new Error("在 Meegle 找不到这个工作项。");

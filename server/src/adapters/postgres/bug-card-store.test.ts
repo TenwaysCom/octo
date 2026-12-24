@@ -163,6 +163,23 @@ describe("PostgresBugCardStore", () => {
     expect((await store.list({ reviewStatus: "all", offset: 0, limit: 50 })).total).toBe(3);
   });
 
+  it("returns every Meegle link of the ticket, also those the synced column leaves out", async () => {
+    const { db, store } = await setup();
+    const story = "https://meegle.example/p9/story/detail/76", bug = "https://meegle.example/p9/production_bug/detail/77";
+    const links = async (fields: Record<string, unknown>, column: string | null) => {
+      await db.deleteFrom("lark_base_ticket_syncs").execute();
+      await db.insertInto("lark_base_ticket_syncs").values({ base_id: ticket.baseId, table_id: ticket.tableId, record_id: ticket.recordId,
+        title: "t", fields_json: JSON.stringify(fields), synced_at: "2026-12-16T01:00:00.000Z", meegle_link: column } as never).execute();
+      return store.findTicketMeegleLinks(ticket);
+    };
+    expect(await store.findTicketMeegleLinks(ticket)).toEqual([]);
+    expect(await links({ "meegle链接": `${story}\n${bug}` }, story)).toEqual([story, bug]);
+    expect(await links({ "meegle链接": [{ type: "url", text: story, link: story }, { type: "text", text: "\n" }, { type: "url", text: "Bug", link: bug }] }, story)).toEqual([story, bug]);
+    expect(await links({ "meegle链接": { text: bug, link: bug } }, bug)).toEqual([bug]);
+    expect(await links({}, bug)).toEqual([bug]);
+    expect(await links({ "Details Description": bug }, null)).toEqual([]);
+  });
+
   it("links the Meegle workitem without changing the review status", async () => {
     const { store } = await setup();
     const { detail } = await store.save(saveInput());

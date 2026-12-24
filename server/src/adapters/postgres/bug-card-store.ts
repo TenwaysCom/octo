@@ -12,6 +12,7 @@ import {
   type BugCardVerdict,
   type CreateBugCardReview,
 } from "../../domain/bug-card.js";
+import { readLarkTicketMeegleLinks } from "../../domain/lark-ticket-fields.js";
 
 export interface BugCardTicketRef { baseId: string; tableId: string; recordId: string }
 export interface BugCardActor { id: string; name: string }
@@ -124,12 +125,19 @@ export class PostgresBugCardStore {
     return row?.issue_type?.trim() || undefined;
   }
 
-  /** The Meegle link the ticket row carries (set when the workitem was created), for linking a card saved afterwards. */
-  async findTicketMeegleLink(ticket: BugCardTicketRef): Promise<string | undefined> {
-    const row = await this.database.selectFrom("lark_base_ticket_syncs").select("meegle_link")
+  /**
+   * The ticket's Meegle links (set when the workitems were created), for linking a card saved afterwards.
+   * The meegle_link column keeps only the first one, so they are read from the synced fields.
+   */
+  async findTicketMeegleLinks(ticket: BugCardTicketRef): Promise<string[]> {
+    const row = await this.database.selectFrom("lark_base_ticket_syncs").select(["meegle_link", "fields_json"])
       .where("base_id", "=", ticket.baseId).where("table_id", "=", ticket.tableId).where("record_id", "=", ticket.recordId)
       .executeTakeFirst();
-    return row?.meegle_link?.trim() || undefined;
+    if (!row) return [];
+    let fields: Record<string, unknown> = {};
+    try { fields = (JSON.parse(row.fields_json) ?? {}) as Record<string, unknown>; } catch { /* The column is still usable. */ }
+    const links = readLarkTicketMeegleLinks(fields);
+    return links.length ? links : [row.meegle_link?.trim()].filter((link): link is string => Boolean(link));
   }
 
   /** The ticket's urgency as last synced from Lark, for the card header in Meegle. */

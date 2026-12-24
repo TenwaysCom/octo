@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { readFileSync, existsSync } from "node:fs";
 import { resolve } from "node:path";
+import { toMeegleWorkitemTypeKey } from "../../domain/meegle-workitem-types.js";
 import { logger } from "../../logger.js";
 
 const configLogger = logger.child({ module: "lark-base-workflow-config" });
@@ -146,6 +147,7 @@ export function getFieldMappingsForType(
 
 /** Dev Description field key for a workitem type: the config first, then MEEGLE_DEV_DESCRIPTION_FIELD_KEY. */
 export function getDevDescriptionFieldKey(workitemTypeKey: string, config = loadLarkBaseWorkflowConfig()): string | undefined {
-  const configured = config?.issueTypeMappings.find((mapping) => mapping.workitemTypeKey === workitemTypeKey)?.devDescriptionField;
+  const typeKey = toMeegleWorkitemTypeKey(workitemTypeKey);
+  const configured = config?.issueTypeMappings.find((mapping) => toMeegleWorkitemTypeKey(mapping.workitemTypeKey) === typeKey)?.devDescriptionField;
   return configured || process.env.MEEGLE_DEV_DESCRIPTION_FIELD_KEY?.trim() || undefined;
 }

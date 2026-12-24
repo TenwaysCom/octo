@@ -21,8 +21,9 @@ describe("bug card workbench link", () => {
 });
 
 const content = parseBugCardContent(sampleBugCard);
+const BUG_TYPE = "6932e40429d1cd8aac635c82";
 
-function fixture(options: { revision?: number; meegle?: Record<string, unknown> | null; field?: unknown; fields?: Record<string, unknown>; ticketLink?: string } = {}) {
+function fixture(options: { revision?: number; meegle?: Record<string, unknown> | null; field?: unknown; fields?: Record<string, unknown>; ticketLinks?: string[] } = {}) {
   let card = {
     card: { id: "card-1", ticketNo: "TK-1", currentRevision: options.revision ?? 1,
       ...(options.meegle === null ? {} : { meegle: { projectKey: "p1", typeKey: "6932e40429d1cd8aac635c82", workitemId: "w1", ...options.meegle } }) },
@@ -30,7 +31,7 @@ function fixture(options: { revision?: number; meegle?: Record<string, unknown> 
   };
   const store = {
     getByTicket: vi.fn(async () => card),
-    findTicketMeegleLink: vi.fn(async () => options.ticketLink),
+    findTicketMeegleLinks: vi.fn(async () => options.ticketLinks ?? []),
     findTicketPriority: vi.fn(async () => "P1"),
     linkMeegle: vi.fn(async (_id: string, link: { projectKey: string; typeKey: string; workitemId: string }) => {
       card = { ...card, card: { ...card.card, meegle: { ...link } } } as typeof card;
@@ -194,14 +195,32 @@ describe("Dev Description sync", () => {
   });
 
   it("links a card saved after the workitem was created through the ticket's Meegle link, then writes", async () => {
-    const { store, client, sync } = fixture({ meegle: null, ticketLink: "https://meegle.example/p9/production_bug/detail/77" });
+    const { store, client, sync } = fixture({ meegle: null, ticketLinks: ["https://meegle.example/p9/production_bug/detail/77"] });
     expect((await sync.syncTicket({ ticket, masterUserId: "u1" })).status).toBe("synced");
-    expect(store.linkMeegle).toHaveBeenCalledWith("card-1", expect.objectContaining({ projectKey: "p9", typeKey: "production_bug", workitemId: "77" }), expect.any(String));
-    expect(client.updateWorkitem).toHaveBeenCalledWith("p9", "production_bug", "77", expect.any(Array));
+    expect(store.linkMeegle).toHaveBeenCalledWith("card-1", expect.objectContaining({ projectKey: "p9", typeKey: BUG_TYPE, workitemId: "77" }), expect.any(String));
+    expect(client.getWorkitemDetails).toHaveBeenCalledWith("p9", BUG_TYPE, ["77"]);
+    expect(client.updateWorkitem).toHaveBeenCalledWith("p9", BUG_TYPE, "77", expect.any(Array));
+  });
+
+  it("finds the Production Bug among several Meegle links", async () => {
+    const { store, client, sync } = fixture({ meegle: null, ticketLinks: [
+      "https://meegle.example/p9/story/detail/76", `https://meegle.example/p9/${BUG_TYPE}/detail/77`] });
+    expect((await sync.syncTicket({ ticket, masterUserId: "u1" })).status).toBe("synced");
+    expect(store.linkMeegle).toHaveBeenCalledWith("card-1",
+      expect.objectContaining({ workitemId: "77", link: `https://meegle.example/p9/${BUG_TYPE}/detail/77` }), expect.any(String));
+    expect(client.updateWorkitem).toHaveBeenCalledWith("p9", BUG_TYPE, "77", expect.any(Array));
+  });
+
+  it("uses the type id for a card linked earlier under the URL name", async () => {
+    const { store, client } = fixture({ meegle: { typeKey: "production_bug" } });
+    const fieldKeyForType = vi.fn((typeKey: string) => typeKey === BUG_TYPE ? "dev_description" : undefined);
+    const sync = createDevDescriptionSync({ store: store as never, createClient: async () => client as never, fieldKeyForType });
+    expect((await sync.syncTicket({ ticket, masterUserId: "u1" })).status).toBe("synced");
+    expect(client.updateWorkitem).toHaveBeenCalledWith("p1", BUG_TYPE, "w1", expect.any(Array));
   });
 
   it("does not link a ticket whose Meegle link is not a Production Bug", async () => {
-    const { store, sync } = fixture({ meegle: null, ticketLink: "https://meegle.example/p9/story/detail/77" });
+    const { store, sync } = fixture({ meegle: null, ticketLinks: ["https://meegle.example/p9/story/detail/77"] });
     expect(await sync.syncTicket({ ticket, masterUserId: "u1" })).toEqual({ status: "skipped", reason: "no_workitem" });
     expect(store.linkMeegle).not.toHaveBeenCalled();
   });
