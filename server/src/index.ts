@@ -1,5 +1,7 @@
 import "reflect-metadata";
 import "dotenv/config";
+import { meegleEmbedLogin } from "./modules/meegle-auth/dsh-embed.js";
+import { createEmbedBinding } from "./modules/meegle-auth/dsh-bind.js";
 import { createWebRequesterProfileController } from "./modules/requester-profile/requester-profile.controller.js";
 import { createHash } from "node:crypto";
 import { readPlatformSyncSchedulerConfig, resolveBackgroundTaskConfig } from "./config/platform-sync-config.js";
@@ -265,6 +267,18 @@ app.use(express.json({
     (req as Request & { rawBody?: Buffer }).rawBody = Buffer.from(buffer);
   },
 }));
+// Service credentials and authorization codes must never enter the request logger.
+if (process.env.OCTO_DSH_EMBED_SECRET) {
+  const binding = createEmbedBinding(LARK_WEB_ORIGIN, process.env.OCTO_DSH_LARK_TENANT ?? "", MEEGLE_BASE_URL);
+  app.get("/api/web/meegle-bind", binding.page);
+  app.post("/api/web/meegle-bind", binding.page);
+  app.post("/internal/dsh/meegle/login", meegleEmbedLogin({
+    startBinding: binding.start,
+    secret: process.env.OCTO_DSH_EMBED_SECRET, pluginId: MEEGLE_PLUGIN_ID, pluginSecret: MEEGLE_PLUGIN_SECRET,
+    baseUrl: MEEGLE_BASE_URL, tenant: process.env.OCTO_DSH_MEEGLE_TENANT ?? "",
+    larkTenant: process.env.OCTO_DSH_LARK_TENANT ?? "", larkBaseUrl: LARK_AUTH_BASE_URL,
+  }));
+}
 app.use(createApiRequestLogger());
 app.use(createApiAuthMiddleware());
 

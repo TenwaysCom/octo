@@ -222,3 +222,16 @@ export function getResolvedUserStore(): ResolvedUserStore {
 
   return defaultStore;
 }
+
+type DirectoryBinding = { id: string; tenant: string; openId: string; userKey: string; baseUrl: string };
+export async function bindDirectoryIdentity(pair: DirectoryBinding, db = getSharedDatabase()) {
+  // A concurrent bind or a directory change must never replace a user's identity.
+  const result = await db.updateTable("users")
+    .set({ meegle_base_url: pair.baseUrl, meegle_user_key: pair.userKey, updated_at: new Date().toISOString() })
+    .where("id", "=", pair.id).where("status", "=", "active")
+    .where("lark_tenant_key", "=", pair.tenant).where("lark_id", "=", pair.openId)
+    .where("meegle_user_key", "is", null).where("meegle_base_url", "is", null)
+    .where("lark_id", "in", db.selectFrom("lark_contacts").select("open_id").where("meegle_user_key", "=", pair.userKey))
+    .executeTakeFirst();
+  return result.numUpdatedRows === 1n;
+}
