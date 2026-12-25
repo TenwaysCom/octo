@@ -35,6 +35,10 @@ export type BugCardFactSource = typeof BUG_CARD_FACT_SOURCES[number];
 /** Only on cards before C40, which has steps alone. */
 const OLDER_REPRO_STATUSES = ["reproduced", "not_reproduced", "not_tried"] as const;
 export const BUG_CARD_CONFIDENCES = ["high", "medium", "low"] as const;
+/** Where the problem is, code read along the way, or where to change (C51). */
+export const BUG_CARD_CODE_ROLES = ["cause", "related", "change"] as const;
+/** Why a card has no code location (C51): settings or data, searched without a result, or no way to look. */
+export const BUG_CARD_NO_CODE_REASONS = ["not_code", "not_found", "not_checked"] as const;
 /** Odoo standard code, our `tw_` custom modules, or a third-party module (C15). */
 export const BUG_CARD_CODE_KINDS = ["standard", "custom", "third_party"] as const;
 export const BUG_CARD_MISSING_STATUSES = ["open", "done"] as const;
@@ -66,9 +70,26 @@ export const BUG_CARD_CHECKS = {
   confidenceTooHigh: "confidence_too_high",
   sqlNotReadOnly: "sql_not_read_only",
   codePlaceRequired: "code_place_required",
+  changeHowRequired: "change_how_required",
 } as const;
 
+/**
+ * One change of the fix (C47): what is wrong now, how to change it, what to watch for, how to check it. The table is for
+ * a change with several parts; its cells may be empty, and a short row is shown with empty cells.
+ */
+const fixChangeSchema = z.object({
+  title: requiredText(200),
+  current: optionalText(3_000),
+  how: optionalText(5_000),
+  table: z.object({
+    columns: z.array(z.string().trim().max(60)).min(2).max(4), rows: z.array(z.array(z.string().trim().max(500)).max(4)).min(1).max(12),
+  }).strict().optional(),
+  caution: optionalText(3_000),
+  verify: optionalText(3_000),
+}).strict();
+
 const codeLocationSchema = z.object({
+  role: z.enum(BUG_CARD_CODE_ROLES).optional(),
   kind: z.enum(BUG_CARD_CODE_KINDS),
   /** What was not found stays empty (C31); the path or the method must be there. */
   module: optionalText(200),
@@ -87,6 +108,8 @@ export type BugCardCodeLocation = z.infer<typeof codeLocationSchema>;
  */
 export const bugCardContentSchema = z.object({
   summary: requiredText(50),
+  /** At most two sentences: the cause and what to do first (C56). The confidence is shown from `rootCause`. */
+  conclusion: optionalText(500),
   scope: z.object({ regions: z.array(region).min(1).max(BUG_CARD_REGIONS.length) }).strict(),
   otherIssues: z.array(z.object({ text: requiredText(500), handled: optionalText(500) }).strict()).max(5).optional(),
   location: z.object({
@@ -98,7 +121,7 @@ export const bugCardContentSchema = z.object({
     operator: optionalText(200),
   }).strict(),
   symptom: z.object({ actual: requiredText(5_000), expected: requiredText(5_000), error: optionalText(20_000) }).strict(),
-  /** Steps alone (C40); the other fields are only on older cards. */
+  /** Steps, and in `preconditions` what must hold before them (C57); the other fields are only on older cards. */
   repro: z.object({
     steps: z.array(requiredText(1_000)).max(30).optional(),
     status: z.enum(OLDER_REPRO_STATUSES).optional(),
@@ -119,9 +142,18 @@ export const bugCardContentSchema = z.object({
     alternatives: z.array(z.object({ text: requiredText(1_000), ruleOut: requiredText(1_000) }).strict()).max(2).optional(),
   }).strict(),
   codeLocations: z.array(codeLocationSchema).max(5).optional(),
+  /** Shown only when there is no code location. */
+  noCodeLocation: z.object({ reason: z.enum(BUG_CARD_NO_CODE_REASONS), note: requiredText(1_000) }).strict().optional(),
   fix: z.object({
-    /** Short sentences without titles (C39); the named fields below are only on older cards. */
+    /** The idea behind the changes, the changes, their order, how to accept the whole, and what is left for later (C47). */
+    approach: optionalText(3_000),
+    changes: z.array(fixChangeSchema).max(6).optional(),
+    order: z.array(requiredText(500)).max(10).optional(),
+    acceptance: optionalText(3_000),
+    later: optionalText(3_000),
+    /** Sentences without titles: what to check first while the cause is not confirmed, and the whole fix on cards before C47. */
     items: z.array(requiredText(12_000)).max(20).optional(),
+    /** Only on cards before C39. */
     code: optionalText(10_000), regression: optionalText(5_000), dataScope: optionalText(5_000), dataFix: optionalText(5_000),
     dataQuery: optionalText(10_000), workaround: optionalText(5_000), verify: optionalText(5_000),
   }).strict().optional(),
@@ -143,14 +175,17 @@ export const bugCardContentSchema = z.object({
   content.codeLocations?.forEach((loc, index) => { if (!loc.path && !loc.method) issue(["codeLocations", index], BUG_CARD_CHECKS.codePlaceRequired); });
   content.facts.forEach((fact, index) => { if (fact.sql && !isReadOnlySql(fact.sql)) issue(["facts", index, "sql"], BUG_CARD_CHECKS.sqlNotReadOnly); });
   content.fix?.items?.forEach((item, index) => { if (hasWritingSql(item)) issue(["fix", "items", index], BUG_CARD_CHECKS.sqlNotReadOnly); });
+  content.fix?.changes?.forEach((change, index) => { if (!change.how && !change.table?.rows.flat().some(Boolean)) issue(["fix", "changes", index], BUG_CARD_CHECKS.changeHowRequired); });
+  const { items: _items, dataQuery: _query, ...written } = content.fix ?? {};
+  if (hasWritingSql(collectTexts(written).join("\n"))) issue(["fix"], BUG_CARD_CHECKS.sqlNotReadOnly);
   if (content.fix?.dataQuery && !isReadOnlySql(content.fix.dataQuery)) issue(["fix", "dataQuery"], BUG_CARD_CHECKS.sqlNotReadOnly);
 });
 export type BugCardContent = z.infer<typeof bugCardContentSchema>;
 
 /**
- * A card written before C37-C40 in today's shape: reproduction is its steps alone, fix is a list of short sentences, the cause is one sentence plus
+ * A card written before C37-C40 in today's shape: reproduction is its steps and preconditions, fix is a list of short sentences, the cause is one sentence plus
  * its facts, and a code path starts with its module. Every older text is kept as a labelled sentence of the fix; only
- * the evidence numbers go, because every fact is now the basis, and the reproduction status, note, preconditions and pattern (C40). Content already in today's shape comes back equal.
+ * the evidence numbers go, because every fact is now the basis, and the reproduction status, note and pattern (C40, C57). Content already in today's shape comes back equal.
  * Octo and the plugin keep the same function, so the card page and Meegle show an old card alike.
  */
 export function upgradeBugCardContent(content: BugCardContent): BugCardContent {
@@ -171,7 +206,9 @@ export function upgradeBugCardContent(content: BugCardContent): BugCardContent {
   return {
     ...content,
     ...(content.rootCause ? { rootCause: cause } : {}),
-    ...(content.repro ? { repro: content.repro.steps ? { steps: content.repro.steps } : {} } : {}),
+    ...(content.repro ? { repro: {
+      ...(content.repro.preconditions ? { preconditions: content.repro.preconditions } : {}), ...(content.repro.steps ? { steps: content.repro.steps } : {}),
+    } } : {}),
     ...(content.codeLocations ? { codeLocations } : {}),
     ...(content.fix || sentences.length ? { fix: { ...fix, ...(items || sentences.length ? { items: sentences } : {}) } } : {}),
   } as BugCardContent;
@@ -324,11 +361,19 @@ function collectTexts(value: unknown): string[] {
   return [];
 }
 
+/** A cell that only names something, such as `account_move` or "required", next to a field name: not a secret. One with a digit is never let through. */
+const NAME_CELL = /^(?!.*\d)`?(?:[a-z]+(?:[_./][a-z]+)+(?:\(\))?|(?:required|optional|not|no|none|empty|missing|expired|hidden|masked|char|string|text|boolean|integer|field))`?(?![!-~])/;
+/** The cells of a fix's table, each behind the cells before it and behind its column title: a label and its value may stand in two cells. */
+function tableTexts(fix: BugCardContent["fix"]): string[] {
+  return (fix?.changes ?? []).flatMap(({ table }) => (table ? [table.columns, ...table.rows].flatMap((cells, row) => cells.flatMap((cell, at) => NAME_CELL.test(cell.trim()) ? [] :
+    [...cells.slice(0, at), ...(row ? [table.columns[at] ?? ""] : [])].map((label) => `${label.trim()}：${cell}`))) : []));
+}
+
 /** Rule-based check for credentials and labelled customer contacts; other personal data is left to the AI prompt and the person saving. */
 export function findBugCardSensitiveContent(content: BugCardContent): BugCardSensitiveHit[] {
   const hits: BugCardSensitiveHit[] = [];
   for (const [field, value] of Object.entries(content)) {
-    const texts = collectTexts(value);
+    const texts = [...collectTexts(value), ...(field === "fix" ? tableTexts(content.fix) : [])];
     for (const { rule, pattern } of SENSITIVE_RULES) {
       if (texts.some((text) => pattern.test(text))) hits.push({ field, rule });
     }

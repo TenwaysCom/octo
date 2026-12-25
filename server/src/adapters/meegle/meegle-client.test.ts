@@ -385,6 +385,30 @@ describe("Meegle preview reads", () => {
   });
 });
 
+describe("MeegleClient rich text", () => {
+  const setup = (body: unknown) => {
+    const fetch = vi.fn().mockImplementation(async () => Response.json(body));
+    const client = new MeegleClient({ userToken: "token", userKey: "user" }, { fetch, requestLimiter: { wait: vi.fn().mockResolvedValue(undefined) } });
+    return { client, sent: () => JSON.parse(fetch.mock.calls.at(-1)![1].body) };
+  };
+
+  it("sends Markdown in its own parameter, and other values as before", async () => {
+    const { client, sent } = setup({ err_code: 0, data: {} });
+    await client.updateWorkitem("p1", "bug", "1", [{ fieldKey: "a", markdown: "# 标题" }, { fieldKey: "b", fieldValue: "x" }]);
+    expect(sent().update_fields).toEqual([{ field_key: "a", field_value_markdown: { markdown: "# 标题" } }, { field_key: "b", field_value: "x" }]);
+  });
+
+  it("asks for the formatting only when told to, and hands it on", async () => {
+    const texts = [{ field_key: "a", field_value: { doc_text: "x" }, field_value_markdown: { markdown: "**x**" } }];
+    const { client, sent } = setup({ err_code: 0, data: [{ id: 1, fields: [], multi_texts: texts }] });
+    const [item] = await client.getWorkitemsWithRichText("p1", "bug", ["1"]);
+    expect(sent()).toEqual({ work_item_ids: ["1"], expand: { need_multi_text: true, need_rich_text_mark_down: true } });
+    expect(item!.fields.multi_texts).toEqual(texts);
+    await client.getWorkitemDetails("p1", "bug", ["1"]);
+    expect(sent()).toEqual({ work_item_ids: ["1"] });
+  });
+});
+
 describe("MeegleClient updateWorkitem", () => {
   const update = (body: unknown) => new MeegleClient({ userToken: "token", userKey: "user" }, {
     fetch: vi.fn().mockResolvedValue(Response.json(body)), requestLimiter: { wait: vi.fn().mockResolvedValue(undefined) },

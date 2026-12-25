@@ -389,6 +389,9 @@ export interface MeegleWorkitem {
   fields: Record<string, unknown>;
 }
 
+/** `markdown` is for rich-text fields only; Meegle shows Markdown sent as an ordinary value with its raw signs. */
+export type MeegleFieldUpdate = { fieldKey: string; fieldValue: unknown } | { fieldKey: string; markdown: string };
+
 export const MEEGLE_CURRENT_OWNER_FIELD_KEY = "current_status_operator";
 
 export interface MeegleOperationRecordContent {
@@ -954,7 +957,7 @@ export class MeegleClient {
     projectKey: string,
     workitemType: string,
     workitemId: string,
-    updateFields: Array<{ fieldKey: string; fieldValue: unknown }>,
+    updateFields: MeegleFieldUpdate[],
   ): Promise<MeegleWorkitem & { confirmed: boolean }> {
     const req: ApiReq = {
       httpMethod: "PUT",
@@ -968,7 +971,7 @@ export class MeegleClient {
       body: {
         update_fields: updateFields.map((f) => ({
           field_key: f.fieldKey,
-          field_value: f.fieldValue,
+          ...("markdown" in f ? { field_value_markdown: { markdown: f.markdown } } : { field_value: f.fieldValue }),
         })),
       },
     };
@@ -1033,6 +1036,27 @@ export class MeegleClient {
     workitemType: string,
     workitemIds: string[],
   ): Promise<MeegleWorkitem[]> {
+    return this.queryWorkitems(projectKey, workitemType, workitemIds);
+  }
+
+  /**
+   * The same, and `fields.multi_texts` also holds the document and the Markdown of each rich-text field. Without them
+   * Meegle may give only the plain words, which does not show whether there is a picture or a table.
+   */
+  async getWorkitemsWithRichText(
+    projectKey: string,
+    workitemType: string,
+    workitemIds: string[],
+  ): Promise<MeegleWorkitem[]> {
+    return this.queryWorkitems(projectKey, workitemType, workitemIds, { need_multi_text: true, need_rich_text_mark_down: true });
+  }
+
+  private async queryWorkitems(
+    projectKey: string,
+    workitemType: string,
+    workitemIds: string[],
+    expand?: Record<string, boolean>,
+  ): Promise<MeegleWorkitem[]> {
     const req: ApiReq = {
       httpMethod: "POST",
       apiPath: API_PATH_QUERY_WORKITEM,
@@ -1043,6 +1067,7 @@ export class MeegleClient {
       queryParams: {},
       body: {
         work_item_ids: workitemIds,
+        ...(expand ? { expand } : {}),
       },
     };
 

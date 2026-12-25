@@ -9,7 +9,7 @@ import {
   parseBugCardContent,
   upgradeBugCardContent,
 } from "./bug-card.js";
-import { bugCardWith, leanBugCard, minimalBugCard, sampleBugCard } from "./bug-card-fixtures.js";
+import { bugCardWith, leanBugCard, minimalBugCard, sampleBugCard, structuredBugCard } from "./bug-card-fixtures.js";
 import { bugCardSensitiveSamples } from "./bug-card-sensitive-samples.js";
 
 function rejection(content: unknown): { fields: string[]; checks: string[] } {
@@ -86,6 +86,18 @@ describe("bug card domain (content v2)", () => {
     expect(lean((c) => { c.fix = { items: ["Lines delete from the order when it is confirmed."] }; }).checks).toEqual([]);
   });
 
+  it("takes a conclusion, a premise, code roles and a structured fix, and checks the changes (C47-C57)", () => {
+    const structured = (change: (content: any) => void) => rejection(bugCardWith(change as never, structuredBugCard));
+    expect(rejection(structuredBugCard)).toEqual({ fields: [], checks: [] });
+    expect(upgradeBugCardContent(parseBugCardContent(structuredBugCard))).toEqual(structuredBugCard);
+    expect(structured((c) => { delete c.fix.changes[1].how; }).checks).toEqual(["change_how_required"]);
+    expect(structured((c) => { delete c.fix.changes[0].how; }).checks).toEqual([]);
+    expect(structured((c) => { delete c.fix.changes[0].how; c.fix.changes[0].table.rows = [["", " "]]; }).checks).toEqual(["change_how_required"]);
+    expect(structured((c) => { c.fix.changes[0].table.rows[0][2] = "执行 UPDATE sale_order SET state = 1"; }).checks).toEqual(["sql_not_read_only"]);
+    expect(structured((c) => { c.noCodeLocation = { reason: "not_found", note: " " }; }).fields).toEqual(["noCodeLocation.note"]);
+    expect(findBugCardSensitiveContent(parseBugCardContent(bugCardWith((c: any) => { c.fix.changes[0].table.rows[0][2] = "密码：Hunter2Secret"; }, structuredBugCard)))).toEqual([{ field: "fix", rule: "password_assignment" }]);
+  });
+
   it("turns an older card into today's shape without losing text, and only once", () => {
     const old = parseBugCardContent(bugCardWith((c) => {
       Object.assign(c.rootCause, { alternatives: [{ text: "仓库配置错", ruleOut: "查仓库的承运方式" }] });
@@ -117,6 +129,31 @@ describe("bug card domain (content v2)", () => {
     const b = parseBugCardContent({ ...reordered, scope: { regions: ["eu"] }, otherIssues: undefined });
     expect(hashBugCardContent(a)).toBe(hashBugCardContent(b));
     expect(hashBugCardContent(a)).not.toBe(hashBugCardContent({ ...a, summary: "另一个摘要" }));
+  });
+
+  it.each([
+    ["a label beside its value", ["项目", "值"], [["密码", "Hunter2Secret"]], "password_assignment"],
+    ["a value two cells further", ["项目", "说明", "值"], [["api_key", "接口用", "abcdEFGH12345678"]], "secret_assignment"],
+    ["a column title", ["账号", "密码"], [["admin", "Hunter2Secret"]], "password_assignment"],
+    ["the title row itself", ["密码", "Hunter2Secret"], [["a", "b"]], "password_assignment"],
+    ["a secret written like a name", ["项目", "值"], [["密码", "hunter_secret2"]], "password_assignment"],
+    ["a customer contact", ["项目", "值"], [["客户邮箱", "li@example.com"]], "customer_email"],
+  ])("flags %s in a table of the fix", (_name, columns, rows, rule) => {
+    const content = parseBugCardContent(bugCardWith((c: any) => { c.fix.changes[0].table = { columns, rows }; }, structuredBugCard));
+    expect(findBugCardSensitiveContent(content)).toEqual([{ field: "fix", rule }]);
+  });
+
+  it.each([
+    [["字段", "现状", "改哪里"], [["access_token", "过期后不刷新", "tw_connector_api"]]],
+    [["字段", "改法"], [["password", "required"], ["secret", "`res_users.password_crypt`"]]],
+  ])("does not flag a table that names a secret's field (%j)", (columns, rows) => {
+    const content = parseBugCardContent(bugCardWith((c: any) => { c.fix.changes[0].table = { columns, rows }; }, structuredBugCard));
+    expect(findBugCardSensitiveContent(content)).toEqual([]);
+  });
+
+  it("does not flag a table that only talks about passwords", () => {
+    const content = parseBugCardContent(bugCardWith((c: any) => { c.fix.changes[0].table = { columns: ["项目", "密码"], rows: [["忘记密码", "发重置邮件"], ["登录", ""]] }; }, structuredBugCard));
+    expect(findBugCardSensitiveContent(content)).toEqual([]);
   });
 
   it.each(bugCardSensitiveSamples.flagged)("flags %s in a fact result", (rule, text) => {
