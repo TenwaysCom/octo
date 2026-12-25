@@ -144,7 +144,7 @@ describe("lark-client", () => {
       const input = { messageId: "om_message", imageKey: "img_private" };
       await expect(client.downloadMessageImage({ ...input, maxBytes: 4 }))
         .rejects.toMatchObject({ code: "LARK_IMAGE_TIMEOUT", message: "Lark message image could not be downloaded." });
-      expect(request).toHaveBeenCalledWith({ timeout: 60_000, signal: expect.any(AbortSignal) });
+      expect(request).toHaveBeenCalledWith({ timeout: 30_000, signal: expect.any(AbortSignal) });
     } finally {
       defaultHttpInstance.interceptors.request.eject(interceptor);
     }
