@@ -25,6 +25,11 @@ import { executeLarkBaseWorkflow } from "../lark-base/lark-base-workflow.service
 import { modulesFor } from "../lark-auth/web-workspace-access.js";
 import { PostgresLarkTicketThreadSyncStore, type LarkTicketThreadSyncStore } from "../../adapters/postgres/lark-ticket-thread-sync-store.js";
 
+import { threadImages } from "../../domain/ticket-images.js";
+import { getSharedDatabase } from "../../adapters/postgres/database.js";
+import { imageDirectory } from "../../adapters/ticket-image-cache.js";
+import { listTicketImages, readTicketImage } from "../../application/services/ticket-images.js";
+
 const ticketSharedUrlQuerySchema = z.object({
   baseId: z.string().trim().min(1),
   tableId: z.string().trim().min(1),
@@ -245,6 +250,29 @@ export function createWebLarkTicketController(deps: {
       }
     },
 
+    async loadTicketImage(input: { cookieHeader: string | undefined; recordId: string; body: unknown }) {
+      const session = await resolveSession(readCookie(input.cookieHeader, WEB_SESSION_COOKIE_NAME));
+      if (!session.ok) return { statusCode: 401, body: { ok: false, error: { errorCode: session.errorCode } } };
+      if (!modulesFor(session).ticket || !imageDirectory()) return { statusCode: 403, body: { ok: false, error: { errorCode: "WORKSPACE_ACCESS_DENIED" } } };
+      const parsed = ticketSharedUrlQuerySchema.pick({ baseId: true, tableId: true }).extend({
+        expectedTeamId: z.string().min(1), expectedUserId: z.string().min(1),
+        id: z.string().regex(/^[a-f0-9]{64}$/), version: z.number().int().nonnegative(),
+        operation: z.enum(["original", "cached-text", "recognize"]),
+      }).strict().safeParse(input.body);
+      if (!parsed.success) return { statusCode: 400, body: { ok: false, error: { errorCode: "INVALID_REQUEST" } } };
+      try {
+        const { expectedTeamId, expectedUserId, ...ref } = parsed.data;
+        if (expectedUserId !== session.masterUserId || expectedTeamId !== session.workspaceAccess?.teamId) {
+          return { statusCode: 403, body: { ok: false, error: { errorCode: "WORKSPACE_ACCESS_DENIED" } } };
+        }
+        const data = await readTicketImage(getSharedDatabase(), { ...ref, recordId: input.recordId });
+        if (!data) return { statusCode: 409, body: { ok: false, error: { errorCode: "TICKET_IMAGE_CHANGED" } } };
+        return { statusCode: 200, body: { ok: true, data } };
+      } catch {
+        return { statusCode: 502, body: { ok: false, error: { errorCode: "TICKET_IMAGE_UNAVAILABLE" } } };
+      }
+    },
+
     async loadPreparedMessages(input: { cookieHeader: string | undefined; recordId: string; query: unknown }) {
       const session = await resolveSession(readCookie(input.cookieHeader, WEB_SESSION_COOKIE_NAME));
       if (!session.ok) return { statusCode: 401, body: { ok: false as const, error: { errorCode: session.errorCode, errorMessage: session.errorMessage } } };
@@ -253,7 +281,10 @@ export function createWebLarkTicketController(deps: {
         const query = ticketSharedUrlQuerySchema.parse(input.query);
         const snapshot = await getThreadStore().get({ baseId: query.baseId, tableId: query.tableId, recordId: input.recordId });
         if (!snapshot) return { statusCode: 404, body: { ok: false as const, error: { errorCode: "THREAD_SNAPSHOT_NOT_FOUND", errorMessage: "Ticket 尚未准备线程消息。" } } };
-        return { statusCode: 200, body: { ok: true as const, data: { threadId: snapshot.threadId, messageLink: snapshot.messageLink, snapshotVersion: snapshot.snapshotVersion, historyComplete: snapshot.historyComplete, messages: snapshot.preparedMessages } } };
+        const hasImages = !!imageDirectory() && threadImages(snapshot).length > 0;
+        const images = hasImages ? await listTicketImages(getSharedDatabase(), snapshot, snapshot.snapshotVersion).catch(() => undefined) : undefined;
+        const imagesUnavailable = hasImages && !images?.length;
+        return { statusCode: 200, body: { ok: true as const, data: { ...(imagesUnavailable ? { imagesUnavailable } : {}), ...(images ? { images } : {}), threadId: snapshot.threadId, messageLink: snapshot.messageLink, snapshotVersion: snapshot.snapshotVersion, historyComplete: snapshot.historyComplete, messages: snapshot.preparedMessages } } };
       } catch (error) {
         if (error instanceof ZodError) return { statusCode: 400, body: { ok: false as const, error: { errorCode: "INVALID_REQUEST", errorMessage: error.message } } };
         return { statusCode: 500, body: { ok: false as const, error: { errorCode: "PREPARED_MESSAGES_LOAD_FAILED", errorMessage: "Prepared messages 暂时无法读取。" } } };
@@ -461,6 +492,11 @@ export function registerWebLarkTicketRoutes(app: Express) {
   app.get("/api/web/lark-ticket-eval-samples", async (req, res) => {
     const result = await controller.listEvalSamples({ cookieHeader: req.headers.cookie, query: req.query });
     res.status(result.statusCode).json(result.body);
+  });
+  app.post("/api/web/lark-tickets/:recordId/image", async (req, res) => {
+    if (!req.is("application/json")) { res.sendStatus(415); return; }
+    const result = await controller.loadTicketImage({ cookieHeader: req.headers.cookie, recordId: req.params.recordId, body: req.body });
+    res.set("Cache-Control", "private, no-store").status(result.statusCode).json(result.body);
   });
   app.get("/api/web/lark-tickets/:recordId/prepared-messages", async (req, res) => {
     const result = await controller.loadPreparedMessages({ cookieHeader: req.headers.cookie, recordId: req.params.recordId, query: req.query });

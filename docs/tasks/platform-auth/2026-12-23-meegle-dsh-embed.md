@@ -4,7 +4,7 @@ module: "platform-auth"
 status: in_progress
 requirement_version: 7
 created_on: 2026-12-23
-updated_on: 2026-12-24
+updated_on: 2026-12-25
 closed_on: null
 owner: TBD
 related:
@@ -45,3 +45,7 @@ related:
 ## 验证
 
 在 server 目录执行 `npm run build`，随后执行 Vitest 的 dsh-embed、lark-auth.service、api-auth 和 index 四个测试文件。使用模拟 Meegle 响应和本地测试数据库。确认页流程使用替身。另用 pg-mem 执行实际绑定语句，验证无映射时拒绝、匹配时写入、再次写入失败、解绑后会话失效。未对真实用户表执行绑定。
+
+### 2026-12-25 · r7 集成候选
+
+合入 Octo 主线 ddb7c708，保留工单图片链路。服务端构建通过，路由、Meegle 身份、Lark 授权和平台资料共 15 个文件 120 项用例通过。以上使用模拟平台及测试数据库，真实租户绑定与撤权仍需在独立测试环境验收。仅准备 test 联测，保留独立 PR。

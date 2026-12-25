@@ -638,6 +638,21 @@ export async function ensurePostgresSchema(db: Kysely<DatabaseSchema>): Promise<
     ADD COLUMN IF NOT EXISTS prepared_messages_json text
   `.execute(db);
 
+  await sql`ALTER TABLE lark_ticket_thread_syncs ADD COLUMN IF NOT EXISTS images_indexed_version integer`.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS lark_threads_pending_images ON lark_ticket_thread_syncs
+    (base_id, table_id, updated_at DESC) WHERE (images_indexed_version IS NULL OR images_indexed_version <> snapshot_version)`.execute(db);
+  await sql`CREATE TABLE IF NOT EXISTS lark_ticket_images (
+    source text PRIMARY KEY, base_id text NOT NULL, table_id text NOT NULL, record_id text NOT NULL,
+    message_id text NOT NULL, image_index integer NOT NULL, is_root boolean NOT NULL,
+    state text NOT NULL DEFAULT 'pending', attempts integer NOT NULL DEFAULT 0,
+    next_try timestamptz NOT NULL DEFAULT now(), claim text, error_code text,
+    sha256 text, media_type text, byte_size integer, downloaded_at timestamptz,
+    FOREIGN KEY (base_id,table_id,record_id) REFERENCES lark_ticket_thread_syncs (base_id,table_id,record_id) ON DELETE CASCADE
+  )`.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS ticket_image_ticket ON lark_ticket_images (base_id,table_id,record_id)`.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS ticket_image_pending ON lark_ticket_images (next_try)
+    WHERE state IN ('pending','downloading')`.execute(db);
+
   await db.schema.createTable("support_analysis_runs").ifNotExists()
     .addColumn("id", "text", (column) => column.primaryKey())
     .addColumn("action_run_id", "text", (column) => column.notNull().defaultTo("legacy"))
@@ -719,6 +734,7 @@ export async function ensurePostgresSchema(db: Kysely<DatabaseSchema>): Promise<
   });
   await db.schema.createIndex("lark_ticket_eval_reviews_reviewer").ifNotExists()
     .on("lark_ticket_eval_reviews").columns(["reviewer_id", "sample_id"]).execute();
+  await ensureBugCardSchema(db);
   await db.schema.createTable("support_ticket_effect_drafts").ifNotExists()
     .addColumn("id", "text", (column) => column.primaryKey())
     .addColumn("effect_type", "text", (column) => column.notNull())
@@ -1329,11 +1345,70 @@ function isUndefinedColumn(error: unknown, column: string): boolean {
     || error instanceof Error && new RegExp(`column\\s+"?${column}"?\\s+(?:does not exist|not found)`, "i").test(error.message);
 }
 
+/** Bug card tables (Issue #43): current card, saved revisions, append-only reviews and Support opinions. */
+export async function ensureBugCardSchema(db: Kysely<DatabaseSchema>): Promise<void> {
+  await db.schema.createTable("bug_cards").ifNotExists()
+    .addColumn("id", "text", (column) => column.primaryKey())
+    .addColumn("base_id", "text", (column) => column.notNull())
+    .addColumn("table_id", "text", (column) => column.notNull())
+    .addColumn("record_id", "text", (column) => column.notNull())
+    .addColumn("ticket_no", "text")
+    .addColumn("status", "text", (column) => column.notNull())
+    .addColumn("current_revision", "integer", (column) => column.notNull())
+    .addColumn("created_by_user_id", "text", (column) => column.notNull())
+    .addColumn("created_by_name", "text", (column) => column.notNull())
+    .addColumn("meegle_project_key", "text")
+    .addColumn("meegle_type_key", "text")
+    .addColumn("meegle_workitem_id", "text")
+    .addColumn("meegle_link", "text")
+    .addColumn("meegle_created_at", "text")
+    .addColumn("meegle_sync_status", "text")
+    .addColumn("meegle_sync_error", "text")
+    .addColumn("meegle_synced_revision", "integer")
+    .addColumn("created_at", "text", (column) => column.notNull())
+    .addColumn("updated_at", "text", (column) => column.notNull())
+    .addUniqueConstraint("bug_cards_ticket", ["base_id", "table_id", "record_id"])
+    .execute();
+  await db.schema.createIndex("bug_cards_meegle_created_at").ifNotExists()
+    .on("bug_cards").columns(["meegle_created_at"]).execute();
+  await db.schema.createTable("bug_card_revisions").ifNotExists()
+    .addColumn("card_id", "text", (column) => column.notNull().references("bug_cards.id").onDelete("cascade"))
+    .addColumn("revision", "integer", (column) => column.notNull())
+    .addColumn("content_json", "text", (column) => column.notNull())
+    .addColumn("content_hash", "text", (column) => column.notNull())
+    .addColumn("source_session_id", "text")
+    .addColumn("saved_by_user_id", "text", (column) => column.notNull())
+    .addColumn("saved_by_name", "text", (column) => column.notNull())
+    .addColumn("saved_at", "text", (column) => column.notNull())
+    .addPrimaryKeyConstraint("bug_card_revisions_pk", ["card_id", "revision"])
+    .execute();
+  await db.schema.createTable("bug_card_reviews").ifNotExists()
+    .addColumn("id", "text", (column) => column.primaryKey())
+    .addColumn("card_id", "text", (column) => column.notNull().references("bug_cards.id").onDelete("cascade"))
+    .addColumn("revision", "integer", (column) => column.notNull())
+    .addColumn("verdict", "text", (column) => column.notNull())
+    .addColumn("deviation_tags_json", "text", (column) => column.notNull())
+    .addColumn("note", "text")
+    .addColumn("pr_link", "text")
+    .addColumn("reviewer_user_id", "text", (column) => column.notNull())
+    .addColumn("reviewer_name", "text", (column) => column.notNull())
+    .addColumn("reviewed_at", "text", (column) => column.notNull())
+    .addColumn("action_run_id", "text", (column) => column.notNull().unique())
+    .execute();
+  await db.schema.createIndex("bug_card_reviews_card").ifNotExists()
+    .on("bug_card_reviews").columns(["card_id", "reviewed_at"]).execute();
+  await sql.raw("ALTER TABLE bug_card_reviews ADD COLUMN IF NOT EXISTS reviewer_role text").execute(db);
+}
+
 export async function resetPostgresDatabase(db: Kysely<DatabaseSchema>): Promise<void> {
   await sql`DROP TABLE IF EXISTS workspace_role_revisions`.execute(db);
   await db.schema.dropTable("lark_approval_events").ifExists().execute();
   await db.schema.dropTable("lark_approval_history").ifExists().execute();
   await db.schema.dropTable("lark_approval_syncs").ifExists().execute();
+  // bug_card_support_opinions is gone (decision log C24); it stays here so an older test database still resets.
+  for (const table of ["bug_card_support_opinions", "bug_card_reviews", "bug_card_revisions", "bug_card_p0_exemptions", "bug_cards"]) {
+    await sql.raw(`DROP TABLE IF EXISTS ${table}`).execute(db);
+  }
   await db.schema.dropTable("requester_profiles").ifExists().execute();
   await db.schema.dropTable("lark_ticket_field_submissions").ifExists().execute();
   await sql`DROP TABLE IF EXISTS lark_ticket_done_reactions`.execute(db);
@@ -1351,6 +1426,7 @@ export async function resetPostgresDatabase(db: Kysely<DatabaseSchema>): Promise
   await sql`DROP TABLE IF EXISTS lark_base_ticket_octo`.execute(db);
   await sql`DROP TABLE IF EXISTS github_pr_octo`.execute(db);
   await sql`DROP TABLE IF EXISTS meegle_workitem_octo`.execute(db);
+  await sql`DROP TABLE IF EXISTS lark_ticket_images`.execute(db);
   await sql`DROP TABLE IF EXISTS lark_ticket_thread_syncs`.execute(db);
   await sql`DROP TABLE IF EXISTS lark_base_ticket_syncs`.execute(db);
   await sql`DROP TABLE IF EXISTS github_pr_syncs`.execute(db);

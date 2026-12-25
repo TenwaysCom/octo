@@ -13,7 +13,7 @@ import { logger } from "../../logger.js";
 import { normalizeLarkTimestamp } from "./lark-timestamp.js";
 
 const clientLogger = logger.child({ module: "lark-client" });
-const imageTimeoutMs = 60_000;
+const imageTimeoutMs = 30_000;
 const documentTimeoutMs = 2_000;
 const defaultLarkHttp: lark.HttpInstance = lark.defaultHttpInstance;
 const larkHttpInstance: lark.HttpInstance = {
@@ -378,11 +378,12 @@ export class LarkClient {
     const operation = "downloadMessageImage";
     try {
       if (!this.accessToken) throw new LarkImageDownloadError("LARK_IMAGE_AUTH_REQUIRED");
+      const deadline = AbortSignal.timeout(imageTimeoutMs);
       const resource = await this.client.im.messageResource.get({
         path: { message_id: messageId, file_key: imageKey },
         params: { type: "image" },
       }, lark.withUserAccessToken(this.accessToken));
-      const stream = addAbortSignal(AbortSignal.timeout(imageTimeoutMs), resource.getReadableStream());
+      const stream = addAbortSignal(deadline, resource.getReadableStream());
       try {
         const chunks: Buffer[] = [];
         let size = 0;

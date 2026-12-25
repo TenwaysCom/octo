@@ -28,6 +28,15 @@ describe("lark-base workflow e2e", () => {
     createLarkClient: createLarkClientMock,
     executeMeegleApply: executeMeegleApplyMock,
     updateLarkBaseMeegleLink: updateLarkBaseMeegleLinkMock,
+    // Issue #43: the ticket already has a saved bug card, which is linked to the Production Bug.
+    bugCardStore: {
+      getByTicket: vi.fn().mockResolvedValue({
+        card: { id: "card_e2e", currentRevision: 1 },
+        current: { content: { phenomenon: "现象", expected: "预期", regions: ["eu"], rootCauseHypothesis: "根因", evidenceSummary: "取证" } },
+      }),
+      linkMeegle: vi.fn(),
+    },
+    syncBugCard: vi.fn().mockResolvedValue({ status: "synced", revision: 1 }),
   };
 
   function makeRecord(issueType: string | string[]): LarkBitableRecord {

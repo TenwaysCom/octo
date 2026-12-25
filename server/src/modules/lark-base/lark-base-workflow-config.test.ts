@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   loadLarkBaseWorkflowConfig,
+  getDevDescriptionFieldKey,
   getFieldMappingsForType,
 } from "./lark-base-workflow-config.js";
 
@@ -11,6 +12,17 @@ describe("lark-base-workflow-config", () => {
     vi.resetModules();
     process.env = { ...originalEnv };
     process.env.LARK_BASE_WORKFLOW_CONFIG_PATH = "/nonexistent/config.json";
+  });
+
+  it("finds the Dev Description field by the type id or the URL name, on either side", () => {
+    delete process.env.MEEGLE_DEV_DESCRIPTION_FIELD_KEY;
+    const config = (workitemTypeKey: string) => ({ issueTypeMappings: [
+      { larkLabels: ["Story"], workitemTypeKey: "story", templateId: "1", fieldMappings: [] },
+      { larkLabels: ["Bug"], workitemTypeKey, templateId: "1", devDescriptionField: "field_x", fieldMappings: [] }] });
+    for (const configured of ["6932e40429d1cd8aac635c82", "production_bug"]) {
+      for (const asked of ["6932e40429d1cd8aac635c82", "production_bug"]) expect(getDevDescriptionFieldKey(asked, config(configured))).toBe("field_x");
+      expect(getDevDescriptionFieldKey("story", config(configured))).toBeUndefined();
+    }
   });
 
   it("returns undefined when no config file exists", () => {

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { readFileSync, existsSync } from "node:fs";
 import { resolve } from "node:path";
+import { toMeegleWorkitemTypeKey } from "../../domain/meegle-workitem-types.js";
 import { logger } from "../../logger.js";
 
 const configLogger = logger.child({ module: "lark-base-workflow-config" });
@@ -65,6 +66,8 @@ const issueTypeMappingSchema = z.object({
   workitemTypeKey: z.string().min(1),
   templateId: z.string().min(1),
   urlSlug: z.string().min(1).optional(),
+  /** Meegle field key of the "Dev Description" field that receives the Bug card (Issue #43 Q15). */
+  devDescriptionField: z.string().min(1).optional(),
   fieldMappings: z.array(fieldMappingSchema).default([]),
 });
 
@@ -140,4 +143,11 @@ export function getFieldMappingsForType(
     return undefined;
   }
   return mapping.fieldMappings;
+}
+
+/** Dev Description field key for a workitem type: the config first, then MEEGLE_DEV_DESCRIPTION_FIELD_KEY. */
+export function getDevDescriptionFieldKey(workitemTypeKey: string, config = loadLarkBaseWorkflowConfig()): string | undefined {
+  const typeKey = toMeegleWorkitemTypeKey(workitemTypeKey);
+  const configured = config?.issueTypeMappings.find((mapping) => toMeegleWorkitemTypeKey(mapping.workitemTypeKey) === typeKey)?.devDescriptionField;
+  return configured || process.env.MEEGLE_DEV_DESCRIPTION_FIELD_KEY?.trim() || undefined;
 }

@@ -205,6 +205,11 @@ export async function readPlatformSyncConfig(path: string): Promise<PlatformSync
   }
 }
 
+/** The team's Ticket tables. Deployment configuration owns this scope, never a request; a missing or invalid file throws. */
+export async function readTicketTables(path = process.env.PLATFORM_SYNC_CONFIG_PATH || DEFAULT_PLATFORM_SYNC_CONFIG_PATH) {
+  return (await readPlatformSyncConfig(path)).larkBase.map(({ baseId, tableId }) => ({ baseId, tableId }));
+}
+
 // Server needs only scheduler settings, including deployments without platform targets.
 export async function readPlatformSyncSchedulerConfig(path = process.env.PLATFORM_SYNC_CONFIG_PATH || DEFAULT_PLATFORM_SYNC_CONFIG_PATH) {
   let source: string;

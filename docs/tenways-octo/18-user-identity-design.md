@@ -776,6 +776,8 @@ Octo 服务端通过 `OCTO_WORKSPACE_TEAM_ID` 绑定一个 DSH 团队。数据�
 
 Data 单独授权。只有 Data 基础权限的用户可在核验后查询，CSV 和后台导出要求额外操作。每次执行都须复核授权。查询资格以 profile 的 `workspaceAccess.dataQuery` 及 Data 模块为准。
 
+Bug 卡片不设单独模块。查看需要 Ticket 或 Meegle 基础权限，保存和重试同步需要 Ticket 额外操作，评审需要 Meegle 基础权限，创建者不能评审自己的卡片。
+
 此能力统一授权 EU、UK、US，凭证和数据库范围由 DSH 部署配置维护。角色数据是否已按该规则分配，以及配置是否已部署，需单独验收，源码规则不证明线上角色或数据库可用。
 
 

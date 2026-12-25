@@ -1,5 +1,7 @@
 # AI Ticket Tasks
 
+- [TEN-211 工单图片自动下载与会话选图](2026-12-24-ticket-images.md) — in_progress（r2 共享原图、测试只读和识图隔离，部署进度见主任务 #95）。
+
 - [Shadow AI 判断矩阵与交互说明](2026-10-28-shadow-decision-guide.md) — done（教学页交付）；2026-12-03 修复来源引用并核对 10 类 / 47 子类型与内嵌脚本；四动作及建单/审批均为预设模拟，未接生产。
 
 - [工单工作台 DSH 历史设计与选型](2026-10-30-dsh-ticket-workbench-design.md) — done（设计交付）；保留 2026-10-30 至 11-04 基线与 Q1–Q13 决策，2026-12-03 补后续外部插件入口；不作为当前实现或部署清单。
@@ -37,3 +39,5 @@
 - [Shadow 总结与风险/回复建议](2026-09-03-shadow-summary-worker.md) — done（本地开发验证）；v14 Shadow 接入 Wiki 召回/重排，Wiki 与 Shadow 共用默认20篇可配上限，失败时聊天分析降级；保留 v12 共用 thread 与 v11 风险/回复功能；尚未部署或验证真实模型，调度/性能后续处理。
 
 - [Lark App 分析页异步接入 WeKnora](2026-09-25-lark-app-weknora.md) — done；已接入并增加服务可用性检测及超时隐藏，本地测试和构建通过，未部署或真实客户端验收。
+
+- [创建与评审 Bug 卡片](2026-12-23-bug-card.md) — in_progress；Octo 接口、权限和 Meegle 写入已实现并在本机验证，需与工作台插件配套上线，测试环境未验证。

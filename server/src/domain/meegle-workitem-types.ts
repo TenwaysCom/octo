@@ -16,6 +16,11 @@ export function isMeegleProductionBugType(workItemTypeKey: string): boolean {
     workItemTypeKey === MEEGLE_PRODUCTION_BUG_WORKITEM_TYPE_KEY;
 }
 
+/** Links carry the type's URL name; configuration and the Meegle API use its id. Other types are returned as they are. */
+export function toMeegleWorkitemTypeKey(type: string): string {
+  return isMeegleProductionBugType(type) ? MEEGLE_PRODUCTION_BUG_WORKITEM_TYPE_KEY : type;
+}
+
 export function isMeegleSprintType(workItemTypeKey: string): boolean {
   return workItemTypeKey === MEEGLE_SPRINT_API_NAME ||
     workItemTypeKey === MEEGLE_SPRINT_WORKITEM_TYPE_KEY;
