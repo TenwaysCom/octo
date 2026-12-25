@@ -401,6 +401,52 @@ export interface DatabaseSchema {
     created_at: string;
     updated_at: string;
   };
+  bug_cards: {
+    id: string;
+    base_id: string;
+    table_id: string;
+    record_id: string;
+    ticket_no: string | null;
+    status: "open" | "reviewed";
+    current_revision: number;
+    created_by_user_id: string;
+    created_by_name: string;
+    meegle_project_key: string | null;
+    meegle_type_key: string | null;
+    meegle_workitem_id: string | null;
+    meegle_link: string | null;
+    meegle_created_at: string | null;
+    meegle_sync_status: "pending" | "synced" | "failed" | null;
+    meegle_sync_error: string | null;
+    meegle_synced_revision: number | null;
+    created_at: string;
+    updated_at: string;
+  };
+  bug_card_revisions: {
+    card_id: string;
+    revision: number;
+    content_json: string;
+    content_hash: string;
+    source_session_id: string | null;
+    saved_by_user_id: string;
+    saved_by_name: string;
+    saved_at: string;
+  };
+  bug_card_reviews: {
+    id: string;
+    card_id: string;
+    revision: number;
+    verdict: "accurate" | "partial" | "wrong";
+    deviation_tags_json: string;
+    note: string | null;
+    pr_link: string | null;
+    reviewer_user_id: string;
+    reviewer_name: string;
+    /** Role of the reviewer at review time; null on reviews written before the redesign. */
+    reviewer_role: string | null;
+    reviewed_at: string;
+    action_run_id: string;
+  };
   lark_ticket_eval_reviews: {
     sample_id: string;
     reviewer_id: string;

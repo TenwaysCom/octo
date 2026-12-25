@@ -632,8 +632,13 @@ function parseSpace(data: Record<string, unknown>): MeegleSpace {
   };
 }
 
+/** The error code Meegle puts in the body; 0 is success, undefined means the body has none. */
+function responseErrorCode(data: Record<string, unknown>): unknown {
+  return data.err_code ?? asRecordValue(data.err)?.code ?? data.code ?? undefined;
+}
+
 function checkedItems(data: Record<string, unknown>, keys: string[]): Record<string, unknown>[] {
-  const code = data.err_code ?? asRecordValue(data.err)?.code ?? data.code;
+  const code = responseErrorCode(data);
   if (code !== undefined && Number(code) !== 0) throw new MeegleAPIError("Meegle read denied or failed", 400);
   const payload = data.data ?? data;
   if (!Array.isArray(payload) && !keys.some((key) => Array.isArray(asRecordValue(payload)?.[key]))) {
@@ -941,12 +946,16 @@ export class MeegleClient {
     return parseWorkitem(workitemData);
   }
 
+  /**
+   * Throws when Meegle refuses the update, also when it does so with HTTP 200 and an error code in the body.
+   * `confirmed` is true only when the answer carries an explicit success code.
+   */
   async updateWorkitem(
     projectKey: string,
     workitemType: string,
     workitemId: string,
     updateFields: Array<{ fieldKey: string; fieldValue: unknown }>,
-  ): Promise<MeegleWorkitem> {
+  ): Promise<MeegleWorkitem & { confirmed: boolean }> {
     const req: ApiReq = {
       httpMethod: "PUT",
       apiPath: API_PATH_UPDATE_WORKITEM,
@@ -965,8 +974,14 @@ export class MeegleClient {
     };
 
     const data = await this.request(req, true);
+    const code = responseErrorCode(data);
+    if (code !== undefined && Number(code) !== 0) {
+      clientLogger.warn({ projectKey, workitemType, workitemId, response: data }, "UPDATE_WORKITEM REFUSED");
+      const reason = asRecordValue(data.err)?.msg || data.err_msg || data.message;
+      throw new MeegleAPIError(String(reason || `Meegle error ${String(code)}`), 400, data);
+    }
     const workitemData = (data.data ?? data) as Record<string, unknown>;
-    return parseWorkitem(workitemData);
+    return { ...parseWorkitem(workitemData), confirmed: code !== undefined };
   }
 
   async deleteWorkitem(

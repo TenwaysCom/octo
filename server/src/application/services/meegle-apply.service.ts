@@ -243,6 +243,19 @@ async function buildClient(
   });
 }
 
+/**
+ * Meegle client acting as the given Octo user, with the same binding and token
+ * refresh rules as workitem creation. Used to keep bug card summaries in sync.
+ */
+export async function createMeegleClientForMasterUser(
+  masterUserId: string,
+  deps: MeegleApplyExecutionDeps = {},
+): Promise<MeegleClient> {
+  const user = await resolveApplyUser({ requestId: "meegle-client", draft: undefined as never, masterUserId, idempotencyKey: "meegle-client" }, deps);
+  ensureBinding(user);
+  return buildClient(user, deps);
+}
+
 export async function executeMeegleApply(
   input: MeegleApplyInput,
   deps: MeegleApplyExecutionDeps = {},

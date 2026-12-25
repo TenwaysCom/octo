@@ -9,6 +9,15 @@ describe("lark-base-workflow.service", () => {
   const executeMeegleApplyMock = vi.fn();
   const updateLarkBaseMeegleLinkMock = vi.fn();
   const getLarkRecordUrlMock = vi.fn();
+  // Issue #43: a card never blocks creation; these tests cover creation itself, so every ticket already has a saved bug card.
+  const bugCardStore = {
+    getByTicket: vi.fn(),
+    linkMeegle: vi.fn(),
+  };
+  const existingCard = {
+    card: { id: "card_1", currentRevision: 3 },
+    current: { content: { phenomenon: "现象", expected: "预期", regions: ["eu"], rootCauseHypothesis: "根因", evidenceSummary: "取证" } },
+  };
 
   const deps = {
     getLarkTokenStore: () => ({
@@ -21,10 +30,14 @@ describe("lark-base-workflow.service", () => {
     executeMeegleApply: executeMeegleApplyMock,
     updateLarkBaseMeegleLink: updateLarkBaseMeegleLinkMock,
     getLarkRecordUrl: getLarkRecordUrlMock,
+    bugCardStore,
+    syncBugCard: vi.fn().mockResolvedValue({ status: "synced", revision: 3 }),
+    now: () => "2026-12-16T00:00:00.000Z",
   };
 
   beforeEach(() => {
     vi.clearAllMocks();
+    bugCardStore.getByTicket.mockResolvedValue(existingCard);
     process.env.LARK_BASE_WORKFLOW_CONFIG_PATH = "/nonexistent/config.json";
     process.env.LARK_BASE_ISSUE_TYPE_MAPPINGS = JSON.stringify([
       { larkLabels: ["User Story"], workitemTypeKey: "story", templateId: "400329", urlSlug: "story" },
@@ -1131,5 +1144,128 @@ describe("lark-base-workflow.service", () => {
     );
 
     delete process.env.LARK_BASE_WORKFLOW_CONFIG_PATH;
+  });
+  describe("Issue #43 bug card linking (no gate)", () => {
+    const request = { recordId: "rec_123", masterUserId: "usr_xxx", baseId: "base_123", tableId: "tbl_456", actionRunId: "run_link" };
+
+    // Queued once-values from one test must not leak into the next; clearAllMocks does not drop them.
+    beforeEach(() => {
+      for (const mock of [createLarkClientMock, getLarkTokenStoreMock, executeMeegleApplyMock, updateLarkBaseMeegleLinkMock]) mock.mockReset();
+    });
+
+    function prepare(record: LarkBitableRecord, workitemIds: string[] = ["wi_bug"]) {
+      createLarkClientMock.mockReturnValueOnce({ getRecord: vi.fn().mockResolvedValueOnce(record) });
+      getLarkTokenStoreMock.mockResolvedValueOnce({
+        userToken: "token_123",
+        userTokenExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
+        baseUrl: "https://open.larksuite.com",
+      });
+      for (const workitemId of workitemIds) executeMeegleApplyMock.mockResolvedValueOnce({ status: "created", workitemId, draft: {} });
+      updateLarkBaseMeegleLinkMock.mockResolvedValueOnce({ ok: true });
+    }
+
+    function descriptionOf(call: number) {
+      const draft = executeMeegleApplyMock.mock.calls[call]![0].draft as { fieldValuePairs: Array<{ fieldKey: string; fieldValue: string }> };
+      return draft.fieldValuePairs.find((pair) => pair.fieldKey === "description")?.fieldValue ?? "";
+    }
+
+    it("creates a Production Bug without a card: nothing blocks creation and nothing is linked", async () => {
+      bugCardStore.getByTicket.mockResolvedValue(undefined);
+      prepare(makeRecord("Production Bug"));
+      const result = await executeLarkBaseWorkflow(request, deps);
+      expect(result).toMatchObject({ ok: true, workitemId: "wi_bug" });
+      expect(executeMeegleApplyMock).toHaveBeenCalledTimes(1);
+      expect(bugCardStore.linkMeegle).not.toHaveBeenCalled();
+    });
+
+    it("creates the empty Issue 类型 fallback without a card too", async () => {
+      bugCardStore.getByTicket.mockResolvedValue(undefined);
+      prepare(makeRecord([]));
+      expect(await executeLarkBaseWorkflow(request, deps)).toMatchObject({ ok: true });
+      expect(executeMeegleApplyMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("links an existing card to the Production Bug and writes no card text into the description", async () => {
+      prepare(makeRecord("Production Bug"));
+      expect(await executeLarkBaseWorkflow(request, deps)).toMatchObject({ ok: true });
+      expect(bugCardStore.getByTicket).toHaveBeenCalledWith({ baseId: "base_123", tableId: "tbl_456", recordId: "rec_123" });
+      expect(descriptionOf(0)).toContain("Detailed info");
+      expect(descriptionOf(0)).not.toContain("Bug 卡片");
+      expect(bugCardStore.linkMeegle).toHaveBeenCalledWith("card_1", expect.objectContaining({
+        workitemId: "wi_bug", typeKey: "6932e40429d1cd8aac635c82", createdAt: "2026-12-16T00:00:00.000Z",
+      }), "2026-12-16T00:00:00.000Z");
+      expect(bugCardStore.linkMeegle.mock.calls[0]![1]).not.toHaveProperty("syncedRevision");
+    });
+
+    it("writes the card to Dev Description right after linking it, for the creating user", async () => {
+      prepare(makeRecord("Production Bug"));
+      await executeLarkBaseWorkflow(request, deps);
+      expect(deps.syncBugCard).toHaveBeenCalledTimes(1);
+      expect(deps.syncBugCard).toHaveBeenCalledWith({ ticket: { baseId: "base_123", tableId: "tbl_456", recordId: "rec_123" }, masterUserId: "usr_xxx", actionRunId: "run_link" });
+    });
+
+    it("creates the workitem even when the Dev Description write throws, and skips it when there is no card or no link", async () => {
+      vi.mocked(deps.syncBugCard).mockRejectedValueOnce(new Error("meegle down"));
+      prepare(makeRecord("Production Bug"));
+      expect(await executeLarkBaseWorkflow(request, deps)).toMatchObject({ ok: true, workitemId: "wi_bug" });
+      vi.mocked(deps.syncBugCard).mockClear();
+      bugCardStore.getByTicket.mockResolvedValue(undefined);
+      prepare(makeRecord("Production Bug"));
+      await executeLarkBaseWorkflow(request, deps);
+      bugCardStore.getByTicket.mockResolvedValue(existingCard);
+      bugCardStore.linkMeegle.mockRejectedValueOnce(new Error("db down"));
+      prepare(makeRecord("Production Bug"));
+      await executeLarkBaseWorkflow(request, deps);
+      expect(deps.syncBugCard).not.toHaveBeenCalled();
+    });
+
+    it("does not link a card to a ticket that creates no Production Bug", async () => {
+      prepare(makeRecord("User Story"), ["wi_story"]);
+      expect(await executeLarkBaseWorkflow(request, deps)).toMatchObject({ ok: true, workitemId: "wi_story" });
+      expect(bugCardStore.linkMeegle).not.toHaveBeenCalled();
+    });
+
+    it("links only the Production Bug when one ticket maps to several workitems", async () => {
+      prepare(makeRecord(["User Story", "Production Bug"]), ["wi_story", "wi_bug"]);
+      expect(await executeLarkBaseWorkflow(request, deps)).toMatchObject({ ok: true });
+      expect(descriptionOf(0)).not.toContain("Bug 卡片");
+      expect(descriptionOf(1)).not.toContain("Bug 卡片");
+      expect(bugCardStore.linkMeegle).toHaveBeenCalledTimes(1);
+      expect(bugCardStore.linkMeegle).toHaveBeenCalledWith("card_1", expect.objectContaining({ workitemId: "wi_bug" }), expect.any(String));
+    });
+
+    it("still creates the workitem when the card lookup fails", async () => {
+      bugCardStore.getByTicket.mockRejectedValue(new Error("db down"));
+      prepare(makeRecord("Production Bug"));
+      expect(await executeLarkBaseWorkflow(request, deps)).toMatchObject({ ok: true, workitemId: "wi_bug" });
+      expect(bugCardStore.linkMeegle).not.toHaveBeenCalled();
+    });
+
+    it.each(["the Meegle creation", "the Lark write-back"])("links a card first saved during %s", async (moment) => {
+      bugCardStore.getByTicket.mockResolvedValue(undefined);
+      prepare(makeRecord("Production Bug"));
+      const saveCardMeanwhile = <T,>(result: T) => async () => { bugCardStore.getByTicket.mockResolvedValue(existingCard); return result; };
+      if (moment === "the Meegle creation") executeMeegleApplyMock.mockReset().mockImplementationOnce(saveCardMeanwhile({ status: "created", workitemId: "wi_bug", draft: {} }));
+      else updateLarkBaseMeegleLinkMock.mockReset().mockImplementationOnce(saveCardMeanwhile({ ok: true }));
+      expect(await executeLarkBaseWorkflow(request, deps)).toMatchObject({ ok: true, workitemId: "wi_bug" });
+      expect(bugCardStore.linkMeegle).toHaveBeenCalledTimes(1);
+      expect(bugCardStore.linkMeegle).toHaveBeenCalledWith("card_1", expect.objectContaining({ workitemId: "wi_bug" }), expect.any(String));
+      expect(deps.syncBugCard).toHaveBeenCalledTimes(1);
+    });
+
+    it("links a card first saved during a Lark write-back that fails, and still reports the failure", async () => {
+      bugCardStore.getByTicket.mockResolvedValue(undefined);
+      prepare(makeRecord("Production Bug"));
+      updateLarkBaseMeegleLinkMock.mockReset().mockImplementationOnce(async () => { bugCardStore.getByTicket.mockResolvedValue(existingCard); throw new Error("lark down"); });
+      expect(await executeLarkBaseWorkflow(request, deps)).toMatchObject({ ok: false, error: { errorCode: "UPDATE_FAILED" } });
+      expect(bugCardStore.linkMeegle).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps the created workitem when linking the card fails", async () => {
+      bugCardStore.linkMeegle.mockRejectedValueOnce(new Error("db down"));
+      prepare(makeRecord("Production Bug"));
+      expect(await executeLarkBaseWorkflow(request, deps)).toMatchObject({ ok: true, workitemId: "wi_bug" });
+      expect(updateLarkBaseMeegleLinkMock).toHaveBeenCalled();
+    });
   });
 });

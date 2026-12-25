@@ -88,6 +88,7 @@ export function createApiAuthMiddleware(exemptPaths: ReadonlySet<string> = DEFAU
   return (req: Request, res: Response, next: NextFunction) => {
     if (req.method === "OPTIONS" || !req.path.startsWith("/api/") || exemptPaths.has(req.path)
       || req.path.startsWith("/api/web/platform-data/lark-approvals/")
+      || req.path === "/api/web/bug-cards" || req.path.startsWith("/api/web/bug-cards/")
       || req.path.startsWith("/api/web/platform-sync-sources/") || req.path.startsWith("/api/web/lark-tickets/") || req.path.startsWith("/api/web/requester-profiles/") || req.path.startsWith("/api/web/lark-ticket-eval-samples/") || req.path.startsWith("/api/web/meegle-sprints/")) {
       next();
       return;

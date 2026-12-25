@@ -218,4 +218,12 @@ describe("web Lark Ticket create Meegle workitem", () => {
       body: { baseId: "app_1", tableId: "tbl_1", actionRunId: "run_1" },
     })).resolves.toMatchObject({ statusCode: 409, body: { ok: false, error: { errorCode: "MEEGLE_LINK_ALREADY_EXISTS" } } });
   });
+  it("rejects the retired p0Exemption field: creating a Meegle workitem is never gated by a bug card", async () => {
+    const createMeegleWorkflow = vi.fn();
+    const controller = createWebLarkTicketController({ resolveSession: vi.fn().mockResolvedValue(pmSession), createMeegleWorkflow });
+    await expect(controller.createTicketMeegleWorkitem({ cookieHeader: "octo_web_session=session_1", recordId: "rec_1",
+      body: { baseId: "app_1", tableId: "tbl_1", actionRunId: "run_1", p0Exemption: { reason: "线上阻断" } } }))
+      .resolves.toMatchObject({ statusCode: 400 });
+    expect(createMeegleWorkflow).not.toHaveBeenCalled();
+  });
 });

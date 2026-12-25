@@ -13,6 +13,22 @@ describe("lark-client", () => {
     expect(classifyLarkRecordError(new LarkAPIError("test", code as number))).toBe(expected);
     expect(classifyLarkRecordError(new Error("RecordIdNotFound"))).toBeUndefined();
   });
+  it.each([undefined, "development", "staging", "production"])("always sends the token to the official Lark address (NODE_ENV %s)", async (nodeEnv) => {
+    vi.stubEnv("NODE_ENV", nodeEnv);
+    vi.stubEnv("LARK_OPENAPI_DOMAIN_OVERRIDE", "http://127.0.0.1:9");
+    const send = vi.spyOn(defaultHttpInstance, "request").mockResolvedValue({ code: 0, data: { record: { record_id: "rec", fields: {} } } });
+    try {
+      for (const [baseUrl, host] of [["https://open.larksuite.com", "https://open.larksuite.com/"], ["https://open.feishu.cn", "https://open.feishu.cn/"]]) {
+        send.mockClear();
+        await new LarkClient({ accessToken: "test-token", baseUrl }).getRecord("app", "tbl", "rec");
+        expect(send.mock.calls.map(([options]) => String(options.url).startsWith(host!))).toEqual([true]);
+      }
+    } finally {
+      send.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
   const requestMock = vi.fn();
 
   it.each(["root", "reply"])("verifies a candidate numeric thread ID against the actual %s before returning it", async (kind) => {

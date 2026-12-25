@@ -384,3 +384,23 @@ describe("Meegle preview reads", () => {
     await expect(client.getComments("test", "story", "1")).rejects.toThrow("Unexpected Meegle response");
   });
 });
+
+describe("MeegleClient updateWorkitem", () => {
+  const update = (body: unknown) => new MeegleClient({ userToken: "token", userKey: "user" }, {
+    fetch: vi.fn().mockResolvedValue(Response.json(body)), requestLimiter: { wait: vi.fn().mockResolvedValue(undefined) },
+  }).updateWorkitem("p1", "bug", "1", [{ fieldKey: "f", fieldValue: "x" }]);
+
+  it.each([
+    ["err_code", { err_code: 20006, err_msg: "Invalid Param", err: { code: 20006, msg: "field [f] is illegal" }, data: {} }, "field [f] is illegal"],
+    ["err_code as text, without a nested error", { err_code: "30005", err_msg: "no permission" }, "no permission"],
+    ["only a nested error code", { err: { code: 20006, msg: "refused" } }, "refused"],
+  ])("fails when HTTP is 200 but Meegle refuses (%s), and keeps the response", async (_label, body, message) => {
+    await expect(update(body)).rejects.toMatchObject({ name: "MeegleAPIError", message, response: body });
+  });
+
+  it("says whether Meegle confirmed the write", async () => {
+    await expect(update({ err_code: 0, err: {}, err_msg: "", data: {} })).resolves.toMatchObject({ confirmed: true });
+    await expect(update({ data: {} })).resolves.toMatchObject({ confirmed: false });
+    await expect(update({})).resolves.toMatchObject({ confirmed: false });
+  });
+});
