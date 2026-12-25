@@ -36,6 +36,11 @@ describe("Meegle document links", () => {
     expect((await controller(input)).statusCode).toBe(404);
     expect(clientFor).not.toHaveBeenCalled();
     expect(store.hasMeegleWorkitem).toHaveBeenCalledWith(ref);
+    const visible = { ...input, query: { ...ref, mode: "visible" } };
+    expect((await controller(visible)).body).toMatchObject({ data: { ...ref, mode: "visible" } });
+    store.hasMeegleWorkitem.mockResolvedValueOnce(false);
+    expect((await controller(visible)).statusCode).toBe(404);
+    expect(clientFor).not.toHaveBeenCalled();
     expect((await controller({ ...input, query: { ...ref, mode: "access" } })).body).toMatchObject({ data: { ...ref, mode: "access" } });
     expect(ensureSession).toHaveBeenCalledWith("opaque");
     expect(clientFor).toHaveBeenCalledWith("viewer");

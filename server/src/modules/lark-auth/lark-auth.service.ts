@@ -4,6 +4,7 @@
  * Handles token exchange and refresh with Lark OpenAPI
  */
 
+import { bindingHash } from "../meegle-auth/dsh-embed.js";
 import { createHash, randomBytes } from "node:crypto";
 import { effectiveAccess, approvalScope, type ApprovalScope, type WebWorkspaceAccess } from "./web-workspace-access.js";
 import {
@@ -938,7 +939,7 @@ async function resolveLarkWebSession(
   }
 
   const user = await getResolvedStore(deps).getById(session.masterUserId);
-  if (!user || user.status !== "active") {
+  if (!user || user.status !== "active" || (sessionToken.startsWith("embed.") && sessionToken.split(".")[1] !== bindingHash(user))) {
     return { ok: false, errorCode: "UNAUTHENTICATED", errorMessage: "User is unavailable." };
   }
 
@@ -976,7 +977,7 @@ export async function ensureLarkWebSession(
 export async function resolveLarkWebSessionIdentity(
   sessionToken: string | undefined,
   overrides?: Partial<LarkAuthServiceDeps>,
-): Promise<{ ok: true; masterUserId: string; baseUrl: string; tenantKey?: string; workspaceAccess?: WebWorkspaceAccess; approvalScope?: ApprovalScope; meegleUserKey?: string; user: LarkWebAuthUser } | { ok: false; errorCode: string; errorMessage: string }> {
+): Promise<{ ok: true; masterUserId: string; baseUrl: string; identityVerified?: boolean; tenantKey?: string; workspaceAccess?: WebWorkspaceAccess; approvalScope?: ApprovalScope; meegleUserKey?: string; user: LarkWebAuthUser } | { ok: false; errorCode: string; errorMessage: string }> {
   return resolveLarkWebSession(sessionToken, overrides);
 }
 
