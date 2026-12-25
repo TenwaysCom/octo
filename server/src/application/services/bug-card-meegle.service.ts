@@ -114,8 +114,36 @@ function findRichText(fields: unknown, fieldKey: string): Record<string, unknown
 const fieldContains = (fields: unknown, fieldKey: string, text: string): boolean =>
   JSON.stringify([findFieldValue(fields, fieldKey), findRichText(fields, fieldKey)]).includes(text);
 
-/** Pictures, files and mentions, in Markdown, HTML or the document's own JSON. A card never has any. */
+/** Pictures, files and mentions, in Markdown, HTML or the document's own JSON. */
 const EMBEDDED = /!\[|<(?:img|video|audio|iframe|object)\b|(?:image|img|picture|video|audio|file|attachment|mention)\\*"\s*:|type\\*"\s*:\s*\\*"(?:image|img|picture|video|audio|file|attachment|mention)/i;
+const EMBEDDED_NAME = "(?:image|img|picture|video|audio|file|attachment|mention)";
+const EMBEDDED_KEY = new RegExp(`${EMBEDDED_NAME}$`, "i"), EMBEDDED_TYPE = new RegExp(`^${EMBEDDED_NAME}`, "i");
+const EMBEDDED_TAG = /<(?:img|video|audio|iframe|object)\b/i;
+const EMBEDDED_MARKDOWN = /!\[[^\]\n]*\]\(|<(?:img|video|audio|iframe|object)\b/gi;
+
+/** Whether a node of the document is a picture, a file or a mention. Its texts are not looked at: an error message in the card may say `"file":`. */
+function hasEmbeddedNode(node: unknown): boolean {
+  if (Array.isArray(node)) return node.some(hasEmbeddedNode);
+  const map = asRecord(node);
+  return map !== undefined && Object.entries(map).some(([key, value]) =>
+    EMBEDDED_KEY.test(key) || (/type$/i.test(key) && typeof value === "string" && EMBEDDED_TYPE.test(value)) || hasEmbeddedNode(value));
+}
+
+/**
+ * Whether the field holds anything besides words, also inside our own segment, where a developer may have pasted a picture.
+ * The card's own text may look like one (`<img`, `"image":`), so inside the segment only what the plain words do not have counts.
+ */
+function hasEmbedded(rich: Record<string, unknown>, markdown: string): boolean {
+  const { doc, doc_html: html, doc_text: text, is_empty: _empty, ...others } = rich;
+  let document = doc;
+  if (typeof doc === "string" && doc.trim()) {
+    try { document = JSON.parse(doc); } catch { if (EMBEDDED.test(doc)) return true; }
+  }
+  const count = (value: unknown) => (typeof value === "string" ? value.match(EMBEDDED_MARKDOWN)?.length ?? 0 : 0);
+  return hasEmbeddedNode(document) || (typeof html === "string" && EMBEDDED_TAG.test(html)) || EMBEDDED.test(JSON.stringify(others))
+    || EMBEDDED.test(textOutsideBugCard(markdown)) || count(markdown) > count(text);
+}
+
 const ESCAPED = /\\([!-/:-@[-`{-~])/g;
 const BLOCK_MARKUP = /^\s*(?:#{1,6}\s|>|[-*+]\s|\d+[.)]\s|\||```|(?:[-*_]\s*){3,}$)|^ {4,}\S/m;
 const INLINE_MARKUP = /\*(?=\S)|(?<=\S)\*|~~|`|<[/!a-z]|\]\(|(?<!\w)_+(?=\S)|\{\{/i;
@@ -143,7 +171,7 @@ function readFieldMarkdown(fields: unknown, fieldKey: string): string {
   const markdown = asRecord(rich.field_value_markdown)?.markdown;
   if (isEmptyFieldValue(rich.field_value) && isBlank(markdown) && (value === undefined || isEmptyFieldValue(value))) return "";
   if (!doc || typeof doc.doc_text !== "string" || typeof markdown !== "string") throw new BugCardSyncError("DEV_DESCRIPTION_UNREAD");
-  if (EMBEDDED.test(markdown) || EMBEDDED.test(JSON.stringify(doc))) throw new BugCardSyncError("DEV_DESCRIPTION_FORMATTED");
+  if (hasEmbedded(doc, markdown)) throw new BugCardSyncError("DEV_DESCRIPTION_FORMATTED");
   const [outside, outsidePlain] = [textOutsideBugCard(markdown), textOutsideBugCard(doc.doc_text)];
   if (!outside.trim() && !outsidePlain.trim()) {
     // Neither words nor a card, yet Meegle does not call the field empty: something we cannot see is in there.

@@ -361,9 +361,11 @@ function collectTexts(value: unknown): string[] {
   return [];
 }
 
+/** A cell that only names something, such as `account_move` or "required", next to a field name: not a secret. One with a digit is never let through. */
+const NAME_CELL = /^(?!.*\d)`?(?:[a-z]+(?:[_./][a-z]+)+(?:\(\))?|(?:required|optional|not|no|none|empty|missing|expired|hidden|masked|char|string|text|boolean|integer|field))`?(?![!-~])/;
 /** The cells of a fix's table, each behind the cells before it and behind its column title: a label and its value may stand in two cells. */
 function tableTexts(fix: BugCardContent["fix"]): string[] {
-  return (fix?.changes ?? []).flatMap(({ table }) => (table ? [table.columns, ...table.rows].flatMap((cells, row) => cells.flatMap((cell, at) =>
+  return (fix?.changes ?? []).flatMap(({ table }) => (table ? [table.columns, ...table.rows].flatMap((cells, row) => cells.flatMap((cell, at) => NAME_CELL.test(cell.trim()) ? [] :
     [...cells.slice(0, at), ...(row ? [table.columns[at] ?? ""] : [])].map((label) => `${label.trim()}：${cell}`))) : []));
 }
 

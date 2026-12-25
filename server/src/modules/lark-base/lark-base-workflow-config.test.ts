@@ -15,7 +15,6 @@ describe("lark-base-workflow-config", () => {
   });
 
   it("finds the Bug card field by the type id or the URL name, on either side", () => {
-    delete process.env.MEEGLE_DEV_DESCRIPTION_FIELD_KEY;
     const config = (workitemTypeKey: string) => ({ issueTypeMappings: [
       { larkLabels: ["Story"], workitemTypeKey: "story", templateId: "1", fieldMappings: [] },
       { larkLabels: ["Bug"], workitemTypeKey, templateId: "1", devDescriptionField: "field_x", fieldMappings: [] }] });
@@ -25,10 +24,12 @@ describe("lark-base-workflow-config", () => {
     }
   });
 
-  it("ships the Description2 key for Production Bugs, over the server's own setting", () => {
+  it("ships the Description2 key for Production Bugs, and never falls back to the server's old setting", () => {
     process.env.LARK_BASE_WORKFLOW_CONFIG_PATH = "config/lark-base-workflow.json";
     process.env.MEEGLE_DEV_DESCRIPTION_FIELD_KEY = "field_44d048";
     expect(getDevDescriptionFieldKey("production_bug")).toBe("field_be6530");
+    process.env.LARK_BASE_WORKFLOW_CONFIG_PATH = "/nonexistent/config.json";
+    expect(getDevDescriptionFieldKey("production_bug")).toBeUndefined();
   });
 
   it("returns undefined when no config file exists", () => {

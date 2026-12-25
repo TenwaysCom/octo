@@ -101,6 +101,9 @@ describe("Description2 sync", () => {
     ["a picture only the document shows", richFields("已定位", "已定位", image)],
     ["our card plus a developer's bold line", richFields(`${CARD}\n\n**研发补充**`, `${CARD_PLAIN}\n研发补充`)],
     ["our card plus a picture", richFields(CARD, CARD_PLAIN, { doc_html: "<p>x</p><img src='a.png'>" })],
+    ["our card with a picture pasted into it", richFields(CARD.replace("**旧内容**", "![](https://example.com/a.png)"), CARD_PLAIN)],
+    ["our card with a picture in it that only the document shows", richFields(CARD, CARD_PLAIN, image)],
+    ["our card plus a line that names a file", richFields(`${CARD}\n\n{"file": "a.py"}`, `${CARD_PLAIN}\n{"file": "a.py"}`)],
     ["a card that lost its end marker", richFields(CARD.replace(BUG_CARD_SEGMENT_END, "研发笔记"), CARD_PLAIN.replace(BUG_CARD_SEGMENT_END, "研发笔记"))],
   ])("writes nothing over %s and says why", async (_label, fields) => {
     const { store, client, sync } = fixture({ fields });
@@ -120,6 +123,12 @@ describe("Description2 sync", () => {
     expect((await sync.syncTicket({ ticket, masterUserId: "u1" })).status).toBe("synced");
     expect(written(client)[0]!.markdown.startsWith("—— Bug 卡片 r2")).toBe(true);
     expect(written(client)[0]!.markdown).not.toContain("旧内容");
+  });
+
+  it.each(['{"error": {"file": "x.py"}}', '{"image": false, "type": "file"}', 'near <img t-att-src="x"/>', "![x](y)"])("updates a card whose own text says %s", async (error) => {
+    const card = CARD.replace("**旧内容**", `\`\`\`\n${error}\n\`\`\``), plain = CARD_PLAIN.replace("旧内容", error);
+    const { sync } = fixture({ revision: 2, fields: richFields(card, plain, { doc: JSON.stringify({ 0: { ops: [{ insert: plain }] } }) }) });
+    expect((await sync.syncTicket({ ticket, masterUserId: "u1" })).status).toBe("synced");
   });
 
   it.each([

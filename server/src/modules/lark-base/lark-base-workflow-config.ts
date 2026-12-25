@@ -145,9 +145,11 @@ export function getFieldMappingsForType(
   return mapping.fieldMappings;
 }
 
-/** Key of the field that receives the Bug card ("Description2") for a workitem type: the config first, then MEEGLE_DEV_DESCRIPTION_FIELD_KEY. */
+/**
+ * Key of the field that receives the Bug card ("Description2") for a workitem type. Only the config names it: a second place, such as
+ * a server's old MEEGLE_DEV_DESCRIPTION_FIELD_KEY, would send the card into the developers' "Dev Description" when the config is not read.
+ */
 export function getDevDescriptionFieldKey(workitemTypeKey: string, config = loadLarkBaseWorkflowConfig()): string | undefined {
   const typeKey = toMeegleWorkitemTypeKey(workitemTypeKey);
-  const configured = config?.issueTypeMappings.find((mapping) => toMeegleWorkitemTypeKey(mapping.workitemTypeKey) === typeKey)?.devDescriptionField;
-  return configured || process.env.MEEGLE_DEV_DESCRIPTION_FIELD_KEY?.trim() || undefined;
+  return config?.issueTypeMappings.find((mapping) => toMeegleWorkitemTypeKey(mapping.workitemTypeKey) === typeKey)?.devDescriptionField;
 }

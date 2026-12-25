@@ -136,10 +136,19 @@ describe("bug card domain (content v2)", () => {
     ["a value two cells further", ["项目", "说明", "值"], [["api_key", "接口用", "abcdEFGH12345678"]], "secret_assignment"],
     ["a column title", ["账号", "密码"], [["admin", "Hunter2Secret"]], "password_assignment"],
     ["the title row itself", ["密码", "Hunter2Secret"], [["a", "b"]], "password_assignment"],
+    ["a secret written like a name", ["项目", "值"], [["密码", "hunter_secret2"]], "password_assignment"],
     ["a customer contact", ["项目", "值"], [["客户邮箱", "li@example.com"]], "customer_email"],
   ])("flags %s in a table of the fix", (_name, columns, rows, rule) => {
     const content = parseBugCardContent(bugCardWith((c: any) => { c.fix.changes[0].table = { columns, rows }; }, structuredBugCard));
     expect(findBugCardSensitiveContent(content)).toEqual([{ field: "fix", rule }]);
+  });
+
+  it.each([
+    [["字段", "现状", "改哪里"], [["access_token", "过期后不刷新", "tw_connector_api"]]],
+    [["字段", "改法"], [["password", "required"], ["secret", "`res_users.password_crypt`"]]],
+  ])("does not flag a table that names a secret's field (%j)", (columns, rows) => {
+    const content = parseBugCardContent(bugCardWith((c: any) => { c.fix.changes[0].table = { columns, rows }; }, structuredBugCard));
+    expect(findBugCardSensitiveContent(content)).toEqual([]);
   });
 
   it("does not flag a table that only talks about passwords", () => {
