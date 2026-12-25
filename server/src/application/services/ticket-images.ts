@@ -3,8 +3,8 @@ import { setTimeout as pause } from "node:timers/promises";
 import type { Kysely } from "kysely";
 import type { DatabaseSchema } from "../../adapters/postgres/schema.js";
 import type { LarkTicketThreadRef } from "../../adapters/postgres/lark-ticket-thread-sync-store.js";
-import { claimImage, currentThread, imageFailed, imageReady, imageStatuses, indexImageBatch } from "../../adapters/postgres/ticket-image-store.js";
-import { cacheOriginal, cachedEvidence, imageDirectory, visionModelName } from "../../adapters/ticket-image-cache.js";
+import { claimImage, currentThread, imageFailed, imageReady, imageStatuses, indexImageBatch, waitForOriginal } from "../../adapters/postgres/ticket-image-store.js";
+import { cacheOriginal, cachedEvidence, imageDirectory, OriginalPending, visionModelName } from "../../adapters/ticket-image-cache.js";
 import { DEFAULT_PLATFORM_SYNC_CONFIG_PATH, readPlatformSyncConfig, type PlatformSyncConfig } from "../../config/platform-sync-config.js";
 import { MAX_KCS_IMAGE_BYTES } from "../../domain/kcs-image-evidence.js";
 import { ticketImages, type TicketImage } from "../../domain/ticket-images.js";
@@ -59,8 +59,12 @@ export async function readTicketImage(db: Database, input: Read) {
   };
   const image = await lookup();
   if (!image?.key) return;
-  const original = await download(db, dir, image, target.larkBaseUrl);
+  const original = await download(db, dir, image, target.larkBaseUrl).catch(error => {
+    if (error instanceof OriginalPending) return undefined;
+    throw error;
+  });
   if (!(await lookup())) return;
+  if (!original) return { pending: true as const };
   if (input.operation === "original") {
     return { mediaType: original.mediaType, data: original.bytes.toString("base64") };
   }
@@ -80,6 +84,10 @@ async function processOne(db: Database, target: Targets[number], dir: string) {
     if (!image) return true;
     await download(db, dir, image, target.larkBaseUrl);
   } catch (error) {
+    if (error instanceof OriginalPending) {
+      await waitForOriginal(db, job);
+      return true;
+    }
     const code = errorCode(error);
     await imageFailed(db, job, code);
     logger.warn({ layer: "server", module: "ticket-images", stage: "download", actionRunId: job.claim,

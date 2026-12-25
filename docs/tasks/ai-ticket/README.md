@@ -1,6 +1,6 @@
 # AI Ticket Tasks
 
-- [TEN-211 工单图片自动下载与会话选图](2026-12-24-ticket-images.md) — in_progress（r1 本地开发，等待测试确认，未部署）。
+- [TEN-211 工单图片自动下载与会话选图](2026-12-24-ticket-images.md) — in_progress（r2 共享原图、测试只读和识图隔离，部署进度见主任务 #95）。
 
 - [Shadow AI 判断矩阵与交互说明](2026-10-28-shadow-decision-guide.md) — done（教学页交付）；2026-12-03 修复来源引用并核对 10 类 / 47 子类型与内嵌脚本；四动作及建单/审批均为预设模拟，未接生产。
 

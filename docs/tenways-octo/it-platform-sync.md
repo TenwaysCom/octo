@@ -160,13 +160,23 @@ Lark Ticket full/incremental 同步只维护 Ticket 字段和 `lark_message_link
 
 #### 工单图片缓存
 
-[任务 TEN-211](../tasks/ai-ticket/2026-12-24-ticket-images.md) 的验证进度见任务记录。未设置 `OCTO_TICKET_IMAGE_DIR` 时沿用原有图片占位行为。启用时，Web、平台同步 Worker、Guide 调用的 Octo CLI 使用同一私有目录的绝对路径和同一运行账号。已有 Guide 缓存位于 `$KCS_STATE_DIR/generation/images`。隔离环境需使用自己的目录、数据库和凭证。各进程使用同一份 `PLATFORM_SYNC_CONFIG_PATH` 和 `KCS_VISION_MODEL`。
+[任务 TEN-211](../tasks/ai-ticket/2026-12-24-ticket-images.md) 的验证进度见任务记录。未设置 `OCTO_TICKET_IMAGE_DIR` 时沿用原有图片占位行为。启用时，Web、平台同步 Worker、Guide 调用的 Octo CLI 使用同一私有目录的绝对路径和同一运行账号。已有 Guide 缓存位于 `$KCS_STATE_DIR/generation/images`。每个环境使用独立的识图目录、数据库和凭证。各进程使用同一份 `PLATFORM_SYNC_CONFIG_PATH` 和 `KCS_VISION_MODEL`。
+
+跨环境只共享 Ticket 原图。原图按工单、消息和资源键定位，授权与消息快照始终在访问方环境复核。各环境分别配置自己的 `OCTO_TICKET_IMAGE_DIR`，仅在本地保存 `observations/` 和 `locks/`。独立会话附件和 Wiki 归档继续按原权限保存。
+
+| 设置 | 用途 |
+| --- | --- |
+| `OCTO_TICKET_ORIGINALS_DIR` | Web、Worker、Guide CLI 指向同一原图存储，只含 `refs/`、`blobs/` 及可选旧版 `sources/`。两个根目录需已存在，均为绝对路径且互不包含。 |
+| `OCTO_TICKET_ORIGINALS_MODE=read-only` | 测试使用只读挂载或只读文件权限。只校验并读取共享原图，缺失或摘要不符时不回退到私有原图、不调用 Lark、不建原图锁。队列记录 `TICKET_IMAGE_PENDING`，每两分钟复查，不增加下载失败次数。Web 返回 `pending: true`，用户可重试或取消选图。 |
+| `OCTO_TICKET_ORIGINALS_MODE=writer` | 仅在一个授权环境启用。保留下载、原图校验与内容去重，可从写入端原有私有缓存按需导入。 |
+
+仅指定共享目录时默认只读。两个新变量均未配置时保持原单环境行为。首次拆分前停止本环境的图片访问和队列，移入已有原图及映射，核对内容摘要并保留迁移记录。不要把含识图结果的整个目录提供给其他环境。测试先看到新图时需要等待写入端同步同一来源，未接入写入端时只读环境只能使用已备好的原图。
 
 独立测试站可执行 `node dist/scripts/platform-sync-worker.js --images-only`，只处理图片队列，不启动消息写回、Shadow、审批或其他同步任务。已有完整 Worker 的环境不需要重复启动。
 
 在调度器与 Lark 任务开启时，Worker 按已配置的来源读取版本有变化的线程及未建立图片索引的旧快照。每轮每个来源最多整理 12 条线程，优先近期首帖，分两路下载。轮间等待由 `OCTO_TICKET_IMAGE_BATCH_INTERVAL_MS` 设置，允许 1000 到 300000 毫秒，默认 1000。无任务时至少等待 10 秒。单图最多 5 MiB，仅接受 PNG、JPEG，下载超时 30 秒。失败后分别等待 15、120、900 秒再试。认领 3 分钟后失效，可在进程重启后接续。可以按 `lark_ticket_images.state` 和 `error_code` 统计积压与失败。
 
-`refs` 按来源标识查找内容，`blobs` 按 SHA-256 保存二进制。首次读取旧 `sources` 时验证格式和摘要，按需写入新结构并保留旧文件。识图缓存 `observations` 的键包含规则版本、模型和内容摘要。缓存与 DSH 会话附件独立。删除引用后旧原图可保留供已授权来源复用，缓存目录不对外提供静态文件访问。
+`refs` 按来源标识查找内容，`blobs` 按 SHA-256 保存二进制。首次读取旧 `sources` 时验证格式和摘要，仅写入端按需写入新结构并保留旧文件。识图缓存 `observations` 的键包含规则版本、模型和内容摘要。缓存与 DSH 会话附件独立。删除引用后旧原图可保留供已授权来源复用，缓存目录不对外提供静态文件访问。
 
 `prepared-messages` 提供消息序号、图序和图片状态。`POST /api/web/lark-tickets/:recordId/image` 根据用户、团队、来源和快照校验请求，支持读取原图、只读识图结果及用户确认后识图。来源失效、工单已删除、帖子链接不符、快照待更新或同步失败时不提供图片。已同步且有效的图片可在后台任务完成前按需获取。停用时移除上述共享目录设置并重启相关进程，保留已有缓存、表和原生会话记录。
 

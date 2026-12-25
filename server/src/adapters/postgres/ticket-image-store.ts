@@ -86,6 +86,13 @@ export async function imageReady(db: Database, source: string, original: Origina
     WHERE source=${source} AND (state<>'ready' OR sha256 IS DISTINCT FROM ${original.sha256})`.execute(db);
 }
 
+// Waiting for the writer is not a failed Lark download. Keep the retry budget intact.
+export async function waitForOriginal(db: Database, job: Job) {
+  await sql`UPDATE lark_ticket_images SET state='pending',claim=NULL,
+    next_try=now()+interval '2 minutes',error_code='TICKET_IMAGE_PENDING'
+    WHERE source=${job.source} AND claim=${job.claim}`.execute(db);
+}
+
 export async function imageFailed(db: Database, job: Job, code: string) {
   const wait = [15, 120, 900][job.attempts];
   await sql`UPDATE lark_ticket_images SET state=${wait ? "pending" : "failed"},attempts=attempts+1,

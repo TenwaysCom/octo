@@ -1,6 +1,6 @@
 import { constants } from "node:fs";
-import { lstat, mkdir, open, rename, rm, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, join } from "node:path";
+import { lstat, mkdir, open, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, join, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import { setTimeout as pause } from "node:timers/promises";
 import { z } from "zod";
@@ -9,8 +9,30 @@ import { imageDigest } from "../domain/ticket-images.js";
 
 export function imageDirectory() {
   const dir = process.env.OCTO_TICKET_IMAGE_DIR?.trim();
-  if (dir && !isAbsolute(dir)) throw new Error("TICKET_IMAGE_DIR_INVALID");
+  if ((dir && !isAbsolute(dir)) || (!dir && (process.env.OCTO_TICKET_ORIGINALS_DIR || process.env.OCTO_TICKET_ORIGINALS_MODE))) {
+    throw new Error("TICKET_IMAGE_DIR_INVALID");
+  }
   return dir;
+}
+
+// Only the original store may be shared. Locks and observations stay private.
+async function originalStore(local: string) {
+  const root = process.env.OCTO_TICKET_ORIGINALS_DIR?.trim();
+  const mode = process.env.OCTO_TICKET_ORIGINALS_MODE?.trim();
+  if (root === undefined && mode === undefined) return { root: local, readOnly: false };
+  if (!root || !isAbsolute(root) || (mode !== undefined && mode !== "read-only" && mode !== "writer")) {
+    throw new Error("TICKET_IMAGE_SHARED_CONFIG_INVALID");
+  }
+  const [a, b] = await Promise.all([realpath(local), realpath(root)]);
+  if (a === b || a.startsWith(b + sep) || b.startsWith(a + sep) || a === sep || b === sep
+    || !(await lstat(local)).isDirectory() || !(await lstat(root)).isDirectory()) {
+    throw new Error("TICKET_IMAGE_SHARED_CONFIG_INVALID");
+  }
+  return { root, readOnly: mode !== "writer" };
+}
+
+export class OriginalPending extends Error {
+  constructor() { super("TICKET_IMAGE_PENDING"); }
 }
 
 function file(dir: string, bucket: string, id: string, ext = ".json") {
@@ -89,20 +111,30 @@ async function readOriginal(dir: string, source: string) {
   }
 }
 
-export async function cacheOriginal(dir: string, source: string, download: () => Promise<Buffer>) {
+async function readLegacy(dir: string, source: string) {
+  const legacy = await json(file(dir, "sources", source), MAX_KCS_IMAGE_BASE64 + 512);
+  const record = z.object({ sha256: z.string(), media_type: z.string(), data_base64: z.string() }).safeParse(legacy);
+  if (!record.success) return;
+  const parsed = kcsVisionInput.safeParse({ media_type: record.data.media_type, data_base64: record.data.data_base64 });
+  if (parsed.success && record.data.sha256 === imageDigest(parsed.data.bytes)) return parsed.data.bytes;
+}
+
+export async function cacheOriginal(local: string, source: string, download: () => Promise<Buffer>) {
+  const { root: dir, readOnly } = await originalStore(local);
   const existing = await readOriginal(dir, source);
   if (existing) return existing;
-  return exclusive(dir, source, async () => {
+  if (readOnly) {
+    const legacy = await readLegacy(dir, source);
+    if (legacy) return original(legacy);
+    throw new OriginalPending();
+  }
+  return exclusive(local, source, async () => {
     const cached = await readOriginal(dir, source);
     if (cached) return cached;
-    const legacy = await json(file(dir, "sources", source), MAX_KCS_IMAGE_BASE64 + 512);
-    // Legacy source files include the digest. Keep the provider input schema strict.
-    const record = z.object({ sha256: z.string(), media_type: z.string(), data_base64: z.string() }).safeParse(legacy);
-    const parsed = record.success && kcsVisionInput.safeParse({
-      media_type: record.data.media_type, data_base64: record.data.data_base64,
-    });
-    const bytes = record.success && parsed && parsed.success && record.data.sha256 === imageDigest(parsed.data.bytes)
-      ? parsed.data.bytes : await download();
+    // A writer can adopt its existing pre-split KCS cache without fetching again.
+    const priorLocal = dir !== local ? await readOriginal(local, source) : undefined;
+    const bytes = priorLocal?.bytes ?? await readLegacy(dir, source)
+      ?? (dir !== local ? await readLegacy(local, source) : undefined) ?? await download();
     const result = original(bytes);
     await folder(dir, "blobs");
     await folder(dir, "refs");
@@ -120,6 +152,7 @@ export function visionModelName() {
 type Evidence = z.output<typeof kcsVisionEvidence> & { model: string };
 
 export async function cachedEvidence(dir: string, sha: string, model: string, inspect?: () => Promise<Evidence>) {
+  await originalStore(dir); // Reject overlapping roots before reading or writing observations.
   const id = imageDigest(JSON.stringify(["kcs-image-v1", model, sha]));
   const path = file(dir, "observations", id);
   const load = async () => {
