@@ -1,4 +1,6 @@
 import "dotenv/config";
+import { runTicketImageWorker } from "../application/services/ticket-images.js";
+import { imageDirectory } from "../adapters/ticket-image-cache.js";
 import { pathToFileURL } from "node:url";
 import { createRequesterProfileWorker } from "../application/services/requester-profile-refresh.factory.js";
 import { PlatformSyncCoordinator } from "../application/services/platform-sync-coordinator.js";
@@ -35,7 +37,7 @@ import {
 
 const workerLogger = logger.child({ module: "platform-sync-worker-entrypoint" });
 
-export async function runPlatformSyncWorker(): Promise<void> {
+export async function runPlatformSyncWorker(imagesOnly = false): Promise<void> {
   const postgresUri = getDefaultPostgresUri();
   if (!postgresUri) throw new Error("POSTGRES_URI or DATABASE_URL is required");
   const configPath = process.env.PLATFORM_SYNC_CONFIG_PATH || DEFAULT_PLATFORM_SYNC_CONFIG_PATH;
@@ -55,6 +57,15 @@ export async function runPlatformSyncWorker(): Promise<void> {
     configureLocalLarkAuth(larkTokenStore);
 
     const loops: Promise<void>[] = [];
+    const imageDir = imageDirectory();
+    if (imageDir && config.scheduler.enabled && config.scheduler.tasks.lark.enabled && config.larkBase.length) {
+      loops.push(runTicketImageWorker(db, config.larkBase, imageDir, abortController.signal));
+    }
+    if (imagesOnly) {
+      if (!loops.length) throw new Error("Image worker requires a private image directory and an enabled Lark source.");
+      await Promise.all(loops);
+      return;
+    }
     const requesterProfiles = createRequesterProfileWorker({ db, connectionString: connection.postgresUri, config });
     if (requesterProfiles) loops.push(requesterProfiles.run(abortController.signal));
     if (config.scheduler.enabled && config.scheduler.tasks.larkTicketDoneReaction?.enabled) {
@@ -214,7 +225,7 @@ export function isPlatformSyncWorkerEntrypoint(
 }
 
 if (isPlatformSyncWorkerEntrypoint()) {
-  void runPlatformSyncWorker().catch((error) => {
+  void runPlatformSyncWorker(process.argv.includes("--images-only")).catch((error) => {
     workerLogger.error({
       operation: "platform_sync_scheduler",
       layer: "server",

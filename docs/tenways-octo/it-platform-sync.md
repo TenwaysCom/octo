@@ -137,7 +137,7 @@ Lark Ticket 详情页可基于当前同步快照的标题、描述与资源创�
 
 Lark Ticket full/incremental 同步只维护 Ticket 字段和 `lark_message_link`，不会逐条请求 IM thread。AI 新建 Session 或受控内部调用真正需要上下文时，Server 才执行 `ensure`，并把结果保存到独立的 `lark_ticket_thread_syncs`；FE 不默认读取、轮询或展示 thread 消息。
 
-该表按 `base_id + table_id + record_id` 保存一个 `schemaVersion=1` 的消息 JSON 文档，并单独记录 `thread_id`、`snapshot_version`、创建时间 watermark、完整性、最近检查/成功/完整对账时间、dirty 与冻结状态。增量读取使用创建时间 watermark 减 60 秒重叠窗口，按创建时间升序遍历全部分页，再按 `message_id` 合并并覆盖完整 JSON；旧消息编辑或撤回由默认 24 小时一次的完整对账修正。图片不下载二进制，只保留 image resource key；已有完整快照在 Lark 临时失败时可作为 stale cache 使用，首次读取失败则明确终止分析，不能用空上下文冒充成功。
+该表按 `base_id + table_id + record_id` 保存一个 `schemaVersion=1` 的消息 JSON 文档，并单独记录 `thread_id`、`snapshot_version`、创建时间 watermark、完整性、最近检查/成功/完整对账时间、dirty 与冻结状态。增量读取使用创建时间 watermark 减 60 秒重叠窗口，按创建时间升序遍历全部分页，再按 `message_id` 合并并覆盖完整 JSON；旧消息编辑或撤回由默认 24 小时一次的完整对账修正。线程 JSON 只保留图片资源键，原图由下述可选后台任务另存。已有完整快照在 Lark 临时失败时可作为 stale cache 使用，首次读取失败则明确终止分析，不能用空上下文冒充成功。
 
 同表的 `prepared_messages_json` 是供 FE 与 AI 使用的派生数据。Server 按消息类型将正文打平成单个字符串，保留段落、mention 名称、链接与附件占位，替代节点 JSON；发送者显示线程内“用户 N”，真实 senderId 仍保留在原始消息中。清洗版本与源 snapshotVersion 分开：旧清洗版本读取时由原文重建，不自动写库，离线回填只更新 prepared 列。未知内容显式占位；本文不承诺全文姓名匿名化。需求与验证见 [富文本清洗任务](../tasks/ai-ticket/2026-09-14-prepared-message-rich-text-cleaning.md)。
 
@@ -157,6 +157,18 @@ Lark Ticket full/incremental 同步只维护 Ticket 字段和 `lark_message_link
 同一 Server 进程内，对同一用户和 Ticket 的并发 ensure 会合并为一个 Lark 请求。ACP 新 Session 的首轮 prompt 包含本次快照，并把 `thread_id`、`thread_snapshot_version` 和同步时间写入 `acp_kimi_session_owners`；同一 Session 的后续 turn 依赖会话内已注入上下文，不再次 ensure，保证一次分析使用固定上下文。
 
 `POST /api/internal/acp/ticket-context/messages` 为 ACP Agent / 受控 Skill 提供同一 ensure 能力。请求使用 `ticket-thread-context-v1` DTO，不能提交 `masterUserId`；Server 通过独立 `octo-acp-ticket-context` SSHSIG namespace、`x-octo-acp-context-*` headers、直接 TCP 来源 CIDR 和 `user_ssh_public_keys` 解析用户。允许网段由 `OCTO_ACP_TICKET_CONTEXT_ALLOWED_CIDRS` 配置，未设置时沿用 `OCTO_TICKET_AI_ALLOWED_CIDRS`。响应包含 decision/source、快照版本、完整性、冻结状态和规范化消息，不返回 Lark token 或图片二进制。
+
+#### 工单图片缓存
+
+[任务 TEN-211](../tasks/ai-ticket/2026-12-24-ticket-images.md) 的验证进度见任务记录。未设置 `OCTO_TICKET_IMAGE_DIR` 时沿用原有图片占位行为。启用时，Web、平台同步 Worker、Guide 调用的 Octo CLI 使用同一私有目录的绝对路径和同一运行账号。已有 Guide 缓存位于 `$KCS_STATE_DIR/generation/images`。隔离环境需使用自己的目录、数据库和凭证。各进程使用同一份 `PLATFORM_SYNC_CONFIG_PATH` 和 `KCS_VISION_MODEL`。
+
+独立测试站可执行 `node dist/scripts/platform-sync-worker.js --images-only`，只处理图片队列，不启动消息写回、Shadow、审批或其他同步任务。已有完整 Worker 的环境不需要重复启动。
+
+在调度器与 Lark 任务开启时，Worker 按已配置的来源读取版本有变化的线程及未建立图片索引的旧快照。每轮每个来源最多整理 12 条线程，优先近期首帖，分两路下载。轮间等待由 `OCTO_TICKET_IMAGE_BATCH_INTERVAL_MS` 设置，允许 1000 到 300000 毫秒，默认 1000。无任务时至少等待 10 秒。单图最多 5 MiB，仅接受 PNG、JPEG，下载超时 30 秒。失败后分别等待 15、120、900 秒再试。认领 3 分钟后失效，可在进程重启后接续。可以按 `lark_ticket_images.state` 和 `error_code` 统计积压与失败。
+
+`refs` 按来源标识查找内容，`blobs` 按 SHA-256 保存二进制。首次读取旧 `sources` 时验证格式和摘要，按需写入新结构并保留旧文件。识图缓存 `observations` 的键包含规则版本、模型和内容摘要。缓存与 DSH 会话附件独立。删除引用后旧原图可保留供已授权来源复用，缓存目录不对外提供静态文件访问。
+
+`prepared-messages` 提供消息序号、图序和图片状态。`POST /api/web/lark-tickets/:recordId/image` 根据用户、团队、来源和快照校验请求，支持读取原图、只读识图结果及用户确认后识图。来源失效、工单已删除、帖子链接不符、快照待更新或同步失败时不提供图片。已同步且有效的图片可在后台任务完成前按需获取。停用时移除上述共享目录设置并重启相关进程，保留已有缓存、表和原生会话记录。
 
 #### 群话题自动登记工单
 

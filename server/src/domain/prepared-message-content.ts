@@ -39,7 +39,7 @@ function renderNode(value: unknown): DecodedMessageContent {
     return {
       text: `[${artifact}${name ? `：${name}` : ""}]`,
       hasArtifact: true,
-      ...(artifact === "图片" ? { imageKeys: [string(value.image_key) || null] } : {}),
+      ...(artifact === "图片" ? { imageKeys: [string(value.image_key) || string(value.imageKey) || null] } : {}),
     };
   }
   return { text: "[不支持的内容]", hasArtifact: false };

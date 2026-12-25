@@ -638,6 +638,21 @@ export async function ensurePostgresSchema(db: Kysely<DatabaseSchema>): Promise<
     ADD COLUMN IF NOT EXISTS prepared_messages_json text
   `.execute(db);
 
+  await sql`ALTER TABLE lark_ticket_thread_syncs ADD COLUMN IF NOT EXISTS images_indexed_version integer`.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS lark_threads_pending_images ON lark_ticket_thread_syncs
+    (base_id, table_id, updated_at DESC) WHERE (images_indexed_version IS NULL OR images_indexed_version <> snapshot_version)`.execute(db);
+  await sql`CREATE TABLE IF NOT EXISTS lark_ticket_images (
+    source text PRIMARY KEY, base_id text NOT NULL, table_id text NOT NULL, record_id text NOT NULL,
+    message_id text NOT NULL, image_index integer NOT NULL, is_root boolean NOT NULL,
+    state text NOT NULL DEFAULT 'pending', attempts integer NOT NULL DEFAULT 0,
+    next_try timestamptz NOT NULL DEFAULT now(), claim text, error_code text,
+    sha256 text, media_type text, byte_size integer, downloaded_at timestamptz,
+    FOREIGN KEY (base_id,table_id,record_id) REFERENCES lark_ticket_thread_syncs (base_id,table_id,record_id) ON DELETE CASCADE
+  )`.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS ticket_image_ticket ON lark_ticket_images (base_id,table_id,record_id)`.execute(db);
+  await sql`CREATE INDEX IF NOT EXISTS ticket_image_pending ON lark_ticket_images (next_try)
+    WHERE state IN ('pending','downloading')`.execute(db);
+
   await db.schema.createTable("support_analysis_runs").ifNotExists()
     .addColumn("id", "text", (column) => column.primaryKey())
     .addColumn("action_run_id", "text", (column) => column.notNull().defaultTo("legacy"))
@@ -1411,6 +1426,7 @@ export async function resetPostgresDatabase(db: Kysely<DatabaseSchema>): Promise
   await sql`DROP TABLE IF EXISTS lark_base_ticket_octo`.execute(db);
   await sql`DROP TABLE IF EXISTS github_pr_octo`.execute(db);
   await sql`DROP TABLE IF EXISTS meegle_workitem_octo`.execute(db);
+  await sql`DROP TABLE IF EXISTS lark_ticket_images`.execute(db);
   await sql`DROP TABLE IF EXISTS lark_ticket_thread_syncs`.execute(db);
   await sql`DROP TABLE IF EXISTS lark_base_ticket_syncs`.execute(db);
   await sql`DROP TABLE IF EXISTS github_pr_syncs`.execute(db);
