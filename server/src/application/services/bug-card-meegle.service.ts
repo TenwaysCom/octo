@@ -1,7 +1,6 @@
 import { MeegleAPIError, type MeegleClient } from "../../adapters/meegle/meegle-client.js";
-import { richText } from "../../adapters/meegle/meegle-rich-text.js";
 import { PostgresBugCardStore, type BugCardMeegleTarget, type BugCardSummary } from "../../adapters/postgres/bug-card-store.js";
-import { bugCardSegmentStart, isOnlyBugCardSegment, renderBugCardSegment, replaceBugCardSegment } from "../../domain/bug-card-render.js";
+import { bugCardSegmentStart, renderBugCardSegment, replaceBugCardSegment, textOutsideBugCard } from "../../domain/bug-card-render.js";
 import { findBugCardSensitiveContent, type BugCardSensitiveHit } from "../../domain/bug-card.js";
 import { BugCardSyncError, bugCardSyncErrorText, type BugCardSyncErrorCode } from "../../domain/bug-card-sync-error.js";
 import { isMeegleProductionBugType, toMeegleWorkitemTypeKey } from "../../domain/meegle-workitem-types.js";
@@ -13,7 +12,7 @@ import { createMeegleClientForMasterUser, MeegleApplyError } from "./meegle-appl
 const syncLogger = logger.child({ module: "bug-card-meegle" });
 /**
  * Links from Meegle back to the workbench. The card text itself is written to the Meegle
- * "Dev Description" field by the Dev Description sync (progress list step 5.7 ⑩);
+ * "Description2" field by the sync below (decision log C54; "Dev Description" belongs to the developers);
  * the old description summary block was removed in the 2026-12-18 redesign.
  */
 export interface BugCardTicket { baseId: string; tableId: string; recordId: string }
@@ -28,7 +27,7 @@ export function buildBugCardWorkbenchUrl(ticket: BugCardTicket, template = proce
 }
 
 // ---------------------------------------------------------------------------
-// Dev Description sync (Issue #43, step 5.7 ⑩)
+// Description2 sync (Issue #43, step 5.7 ⑩, C52-C55)
 // ---------------------------------------------------------------------------
 
 export type DevDescriptionSyncResult =
@@ -37,7 +36,7 @@ export type DevDescriptionSyncResult =
   | { status: "failed"; errorCode: BugCardSyncErrorCode; error: string };
 
 type SyncStore = Pick<PostgresBugCardStore, "getByTicket" | "setMeegleSync" | "setMeegleCreatedAt" | "linkMeegle" | "findTicketMeegleLinks" | "findTicketPriority">;
-type SyncClient = Pick<MeegleClient, "getWorkitemDetails" | "updateWorkitem">;
+type SyncClient = Pick<MeegleClient, "getWorkitemsWithRichText" | "updateWorkitem">;
 
 export interface DevDescriptionSyncDeps {
   store?: SyncStore;
@@ -74,14 +73,6 @@ const failedSync = (errorCode: BugCardSyncErrorCode, hits: readonly BugCardSensi
   ({ status: "failed" as const, errorCode, error: bugCardSyncErrorText(errorCode, hits) });
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
 
-/**
- * How the text goes into the field. Meegle's rich-text "Dev Description" may need its own document format;
- * until that is checked against a real workitem (decision log Q3) the plain text is written as it is.
- */
-export function toDevDescriptionFieldValue(text: string): unknown {
-  return text;
-}
-
 const asRecord = (value: unknown): Record<string, unknown> | undefined =>
   value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 
@@ -114,27 +105,53 @@ function findFieldValue(container: unknown, fieldKey: string, depth = 0): unknow
   return nested !== undefined ? nested : findFieldValue(map.work_item_fields, fieldKey, depth + 1);
 }
 
-/** A string that is really a serialized rich-text document: text cannot simply be added to it. */
-function isSerializedDocument(value: string): boolean {
-  if (!/^\s*[[{]/.test(value)) return false;
-  try { return typeof JSON.parse(value) === "object"; } catch { return false; }
+/** The field's entry in `multi_texts`: its rich-text document and its Markdown, present when they were asked for. */
+function findRichText(fields: unknown, fieldKey: string): Record<string, unknown> | undefined {
+  const entries = asRecord(fields)?.multi_texts;
+  return Array.isArray(entries) ? entries.map(asRecord).find((entry) => entry?.field_key === fieldKey) : undefined;
+}
+
+const fieldContains = (fields: unknown, fieldKey: string, text: string): boolean =>
+  JSON.stringify([findFieldValue(fields, fieldKey), findRichText(fields, fieldKey)]).includes(text);
+
+/** Pictures, files and mentions, in Markdown, HTML or the document's own JSON. A card never has any. */
+const EMBEDDED = /!\[|<(?:img|video|audio|iframe|object)\b|(?:image|img|picture|video|audio|file|attachment|mention)\\*"\s*:|type\\*"\s*:\s*\\*"(?:image|img|picture|video|audio|file|attachment|mention)/i;
+const ESCAPED = /\\([!-/:-@[-`{-~])/g;
+const BLOCK_MARKUP = /^\s*(?:#{1,6}\s|>|[-*+]\s|\d+[.)]\s|\||```|(?:[-*_]\s*){3,}$)|^ {4,}\S/m;
+const INLINE_MARKUP = /\*(?=\S)|(?<=\S)\*|~~|`|<[/!a-z]|\]\(|(?<!\w)_+(?=\S)|\{\{/i;
+const words = (text: string) => text.replace(/\s+/g, "");
+
+/** Markdown that is no more than its words, so writing it back leaves the text as it was. */
+function isPlainMarkdown(markdown: string, plain: string): boolean {
+  const bare = markdown.replace(ESCAPED, "");
+  return !BLOCK_MARKUP.test(bare) && !INLINE_MARKUP.test(bare) && words(markdown.replace(ESCAPED, "$1")) === words(plain);
 }
 
 /**
- * The developers' own text in the field. Writing replaces the whole field, so when the value was not read, or a
- * formatted value cannot be put back exactly as it was, this throws and nothing is written.
+ * The field's current Markdown. Writing replaces the whole field, so this throws, and nothing is written, when the
+ * formatting was not read or when the developers' part has any. Only the text outside our own card is judged: the
+ * card itself has headings and lists.
  */
-function readFieldText(value: unknown): string {
-  if (typeof value === "string" && !isSerializedDocument(value)) return value;
-  if (value === undefined) throw new BugCardSyncError("DEV_DESCRIPTION_UNREAD");
-  if (isEmptyFieldValue(value)) return "";
-  const wrapped = (value as { value?: unknown }).value;
-  if (typeof wrapped === "string" && Object.keys(value as object).length === 1 && !isSerializedDocument(wrapped)) return wrapped;
-  const plain = (value as { doc_text?: unknown }).doc_text;
-  const text = typeof plain === "string" ? plain : richText(value);
-  // Only our own card in there, with no picture or file added: safe to write the new one over it.
-  if (isOnlyBugCardSegment(text) && !/<img|image|picture|video|attachment/i.test(JSON.stringify(value))) return "";
-  throw new BugCardSyncError(text.trim() ? "DEV_DESCRIPTION_FORMATTED" : "DEV_DESCRIPTION_UNREAD");
+function readFieldMarkdown(fields: unknown, fieldKey: string): string {
+  const value = findFieldValue(fields, fieldKey);
+  const rich = findRichText(fields, fieldKey);
+  if (!rich) {
+    if (value !== undefined && isEmptyFieldValue(value)) return "";
+    throw new BugCardSyncError("DEV_DESCRIPTION_UNREAD");
+  }
+  const doc = asRecord(rich.field_value);
+  const markdown = asRecord(rich.field_value_markdown)?.markdown;
+  if (isEmptyFieldValue(rich.field_value) && isBlank(markdown) && (value === undefined || isEmptyFieldValue(value))) return "";
+  if (!doc || typeof doc.doc_text !== "string" || typeof markdown !== "string") throw new BugCardSyncError("DEV_DESCRIPTION_UNREAD");
+  if (EMBEDDED.test(markdown) || EMBEDDED.test(JSON.stringify(doc))) throw new BugCardSyncError("DEV_DESCRIPTION_FORMATTED");
+  const [outside, outsidePlain] = [textOutsideBugCard(markdown), textOutsideBugCard(doc.doc_text)];
+  if (!outside.trim() && !outsidePlain.trim()) {
+    // Neither words nor a card, yet Meegle does not call the field empty: something we cannot see is in there.
+    if (!markdown.trim()) throw new BugCardSyncError("DEV_DESCRIPTION_UNREAD");
+    return "";
+  }
+  if (!isPlainMarkdown(outside, outsidePlain)) throw new BugCardSyncError("DEV_DESCRIPTION_FORMATTED");
+  return markdown;
 }
 
 /** "https://meegle.example/<project>/<type slug>/detail/<id>" → its three parts. */
@@ -157,7 +174,7 @@ function serialize<T>(key: string, work: () => Promise<T>): Promise<T> {
 }
 
 /**
- * Writes the ticket's card into the Dev Description of its Meegle workitem. Only the Octo segment is replaced;
+ * Writes the ticket's card into the Description2 field of its Meegle workitem. Only the Octo segment is replaced;
  * the developers' own text stays. Never throws: the code of a failure is stored on the card ("未同步到 Meegle") so the
  * workbench can show it and retry, and saving the card or creating the workitem is never blocked by it.
  * Only a revision higher than the one already written is sent, unless `force` (the manual retry) is set.
@@ -217,7 +234,7 @@ export function createDevDescriptionSync(deps: DevDescriptionSyncDeps = {}) {
           if (!fieldKey) throw new BugCardSyncError("DEV_DESCRIPTION_NOT_CONFIGURED");
           const client = await createClient(input.masterUserId);
           const readWorkitem = async () => {
-            const [workitem] = await client.getWorkitemDetails(projectKey, typeKey, [workitemId]);
+            const [workitem] = await client.getWorkitemsWithRichText(projectKey, typeKey, [workitemId]);
             if (!workitem) throw new BugCardSyncError("MEEGLE_WORKITEM_NOT_FOUND");
             return workitem;
           };
@@ -229,19 +246,19 @@ export function createDevDescriptionSync(deps: DevDescriptionSyncDeps = {}) {
               log.warn({ actionRunId, cardId, message: errorMessage(error) }, "BUG_CARD_CREATED_AT_FAILED");
             });
           }
-          const developersText = readFieldText(findFieldValue(workitem.fields, fieldKey));
+          const current = readFieldMarkdown(workitem.fields, fieldKey);
           const priority = await store.findTicketPriority(input.ticket);
           const segment = renderBugCardSegment({
             content: fresh.current.content, revision, ...(fresh.card.ticketNo ? { ticketNo: fresh.card.ticketNo } : {}), ...(priority ? { priority } : {}),
             savedByName: fresh.current.savedByName, savedAt: fresh.current.savedAt,
             ...(buildBugCardWorkbenchUrl(input.ticket) ? { workbenchUrl: buildBugCardWorkbenchUrl(input.ticket)! } : {}),
           });
-          const text = replaceBugCardSegment(developersText, segment);
+          const markdown = replaceBugCardSegment(current, segment);
           phase = "write";
-          const { confirmed } = await client.updateWorkitem(projectKey, typeKey, workitemId, [{ fieldKey, fieldValue: toDevDescriptionFieldValue(text) }]);
+          const { confirmed } = await client.updateWorkitem(projectKey, typeKey, workitemId, [{ fieldKey, markdown }]);
           phase = "read";
           // Without an explicit success code, only this revision's marker in the field proves that it was written.
-          if (!confirmed && !JSON.stringify(findFieldValue((await readWorkitem()).fields, fieldKey) ?? "").includes(bugCardSegmentStart(revision))) {
+          if (!confirmed && !fieldContains((await readWorkitem()).fields, fieldKey, bugCardSegmentStart(revision))) {
             throw new BugCardSyncError("MEEGLE_WRITE_UNCONFIRMED");
           }
           const stored = await store.setMeegleSync(cardId, target, { status: "synced", revision }, now());

@@ -24,6 +24,13 @@ describe("bug card workbench link", () => {
 });
 
 const content = parseBugCardContent(sampleBugCard);
+/** A workitem's fields as Meegle returns them with the formatting: plain words, and the Markdown they are written in. */
+const richFields = (markdown: string, plain = markdown, doc: Record<string, unknown> = {}) => ({
+  fields: [{ field_key: "dev_description", field_value: plain }],
+  multi_texts: [{ field_key: "dev_description", field_value: { doc: "{}", doc_text: plain, doc_html: "", is_empty: !plain, ...doc }, field_value_markdown: { markdown } }],
+});
+const CARD = `—— Bug 卡片 r1（Octo 自动生成，请在工作台修改）——\n\n# 旧标题\n\n- **旧内容**\n\n${BUG_CARD_SEGMENT_END}`;
+const CARD_PLAIN = `—— Bug 卡片 r1（Octo 自动生成，请在工作台修改）——\n旧标题\n旧内容\n${BUG_CARD_SEGMENT_END}`;
 const BUG_TYPE = "6932e40429d1cd8aac635c82";
 
 function fixture(options: { revision?: number; meegle?: Record<string, unknown> | null; field?: unknown; fields?: Record<string, unknown>; ticketLinks?: string[]; workitemCreatedAt?: string; content?: typeof content } = {}) {
@@ -45,92 +52,95 @@ function fixture(options: { revision?: number; meegle?: Record<string, unknown> 
     setMeegleCreatedAt: vi.fn(async () => undefined),
   };
   const client = {
-    getWorkitemDetails: vi.fn(async () => [{ id: "w1", ...(options.workitemCreatedAt ? { createdAt: options.workitemCreatedAt } : {}), fields: options.fields ?? { fields: [{ field_key: "dev_description", field_value: "field" in options ? options.field : "" }] } }]),
+    getWorkitemsWithRichText: vi.fn(async () => [{ id: "w1", ...(options.workitemCreatedAt ? { createdAt: options.workitemCreatedAt } : {}), fields: options.fields ?? { fields: [{ field_key: "dev_description", field_value: "field" in options ? options.field : "" }] } }]),
     updateWorkitem: vi.fn(async () => ({ confirmed: true })),
   };
   const sync = createDevDescriptionSync({ store: store as never, createClient: async () => client as never, fieldKeyForType: () => "dev_description", now: () => "2026-12-21T03:00:00.000Z" });
   return { store, client, sync };
 }
-const written = (client: ReturnType<typeof fixture>["client"]) => (client.updateWorkitem.mock.calls[0] as unknown[])[3] as Array<{ fieldKey: string; fieldValue: string }>;
+const written = (client: ReturnType<typeof fixture>["client"]) => (client.updateWorkitem.mock.calls[0] as unknown[])[3] as Array<{ fieldKey: string; markdown: string }>;
 
-describe("Dev Description sync", () => {
-  it("writes the card into an empty Dev Description and records the revision", async () => {
+describe("Description2 sync", () => {
+  it("writes the card into an empty field as Markdown and records the revision", async () => {
     const { store, client, sync } = fixture();
     expect(await sync.syncTicket({ ticket, masterUserId: "u1" })).toEqual({ status: "synced", revision: 1 });
     expect(client.updateWorkitem).toHaveBeenCalledWith("p1", "6932e40429d1cd8aac635c82", "w1", expect.any(Array));
     expect(written(client)[0]!.fieldKey).toBe("dev_description");
-    expect(written(client)[0]!.fieldValue).toContain("—— Bug 卡片 r1");
-    expect(written(client)[0]!.fieldValue).toContain("紧急度：P1");
+    expect(written(client)[0]!.markdown).toContain("—— Bug 卡片 r1");
+    expect(written(client)[0]!.markdown).toContain("紧急度：P1");
     expect(store.setMeegleSync).toHaveBeenCalledWith("card-1", expect.objectContaining({ projectKey: "p1", workitemId: "w1" }), { status: "synced", revision: 1 }, "2026-12-21T03:00:00.000Z");
   });
 
-  it("keeps what the developers wrote around the old segment", async () => {
-    const old = `开头笔记\n\n—— Bug 卡片 r1（Octo 自动生成，请在工作台修改）——\n旧内容\n${BUG_CARD_SEGMENT_END}\n\n结尾结论`;
-    const { client, sync } = fixture({ revision: 2, meegle: { syncStatus: "synced", syncedRevision: 1 }, field: old });
+  it("keeps the developers' plain text around the old card, whose own formatting does not count", async () => {
+    const { client, sync } = fixture({ revision: 2, meegle: { syncStatus: "synced", syncedRevision: 1 },
+      fields: richFields(`开头笔记 stock_picking\n\n${CARD}\n\n结尾结论`, `开头笔记 stock_picking\n${CARD_PLAIN}\n结尾结论`) });
     expect((await sync.syncTicket({ ticket, masterUserId: "u1" })).status).toBe("synced");
-    const text = written(client)[0]!.fieldValue;
-    expect(text.startsWith("开头笔记\n\n—— Bug 卡片 r2")).toBe(true);
+    const text = written(client)[0]!.markdown;
+    expect(text.startsWith("开头笔记 stock_picking\n\n—— Bug 卡片 r2")).toBe(true);
     expect(text.endsWith(`${BUG_CARD_SEGMENT_END}\n\n结尾结论`)).toBe(true);
     expect(text).not.toContain("旧内容");
   });
 
-  it("reads a field value wrapped as { value }", async () => {
-    const { client, sync } = fixture({ field: { value: "研发笔记" } });
-    await sync.syncTicket({ ticket, masterUserId: "u1" });
-    expect(written(client)[0]!.fieldValue.startsWith("研发笔记\n\n—— Bug 卡片 r1")).toBe(true);
+  it("adds the card after plain text, with Meegle's own escapes kept", async () => {
+    const { client, sync } = fixture({ fields: richFields("周四上线 \\# 待定", "周四上线 # 待定") });
+    expect((await sync.syncTicket({ ticket, masterUserId: "u1" })).status).toBe("synced");
+    expect(written(client)[0]!.markdown.startsWith("周四上线 \\# 待定\n\n—— Bug 卡片 r1")).toBe(true);
   });
 
+  const image = { doc: JSON.stringify({ 0: { ops: [{ insert: "*", attributes: { image: "{}" } }] } }) };
   it.each([
-    ["a rich text object", { doc: "[]", doc_text: "研发自己写的", doc_html: "<p>研发自己写的</p>", is_empty: false }],
-    ["a serialized document", JSON.stringify([{ type: "paragraph", children: [{ text: "研发自己写的" }] }])],
-    ["our card plus a developer's line", { doc_text: `—— Bug 卡片 r1（Octo 自动生成，请在工作台修改）——\n旧\n${BUG_CARD_SEGMENT_END}\n研发补充`, is_empty: false }],
-    ["our card plus a picture", { doc_text: `—— Bug 卡片 r1（Octo 自动生成，请在工作台修改）——\n旧\n${BUG_CARD_SEGMENT_END}`, doc_html: "<p>x</p><img src='a.png'>", is_empty: false }],
-  ])("writes nothing over %s and says why", async (_label, field) => {
-    const { store, client, sync } = fixture({ field });
-    expect(await sync.syncTicket({ ticket, masterUserId: "u1" })).toMatchObject({ status: "failed", error: expect.stringContaining("为避免覆盖") });
+    ["bold text", richFields("**已定位**", "已定位")],
+    ["a heading", richFields("# 修复方案", "修复方案")],
+    ["a list", richFields("- 第一步\n- 第二步", "第一步\n第二步")],
+    ["a table", richFields("| 内容 | 做法 |\n| --- | --- |\n| a | b |", "内容做法ab")],
+    ["a link", richFields("[方案](https://example.com/a)", "方案")],
+    ["coloured text", richFields('<span style="color: rgb(1,2,3)">重点</span>', "重点")],
+    ["signs that would turn into formatting when written back", richFields("1. 先看库存", "1. 先看库存")],
+    ["formatting the Markdown lost", richFields("已定位", "已定位（附件）")],
+    ["a picture", richFields("![](https://example.com/a.png)", "")],
+    ["a picture only the document shows", richFields("已定位", "已定位", image)],
+    ["our card plus a developer's bold line", richFields(`${CARD}\n\n**研发补充**`, `${CARD_PLAIN}\n研发补充`)],
+    ["our card plus a picture", richFields(CARD, CARD_PLAIN, { doc_html: "<p>x</p><img src='a.png'>" })],
+    ["a card that lost its end marker", richFields(CARD.replace(BUG_CARD_SEGMENT_END, "研发笔记"), CARD_PLAIN.replace(BUG_CARD_SEGMENT_END, "研发笔记"))],
+  ])("writes nothing over %s and says why", async (_label, fields) => {
+    const { store, client, sync } = fixture({ fields });
+    expect(await sync.syncTicket({ ticket, masterUserId: "u1" })).toMatchObject({ status: "failed", errorCode: "DEV_DESCRIPTION_FORMATTED", error: expect.stringContaining("为避免覆盖") });
     expect(client.updateWorkitem).not.toHaveBeenCalled();
     expect(store.setMeegleSync).toHaveBeenCalledWith("card-1", expect.objectContaining({ projectKey: "p1", workitemId: "w1" }), expect.objectContaining({ status: "failed" }), expect.any(String));
   });
 
   it.each([
-    ["an empty rich text object", { doc: "[]", doc_text: "", doc_html: "", is_empty: true }],
-    ["null", null],
-    ["a rich text object holding only our card", { doc: "[{}]", doc_text: `—— Bug 卡片 r1（Octo 自动生成，请在工作台修改）——\n旧内容\n${BUG_CARD_SEGMENT_END}`, is_empty: false }],
-  ])("writes the card over %s", async (_label, field) => {
-    const { client, sync } = fixture({ revision: 2, field });
+    ["an empty rich text", richFields("", "", { doc: "[]" })],
+    ["an empty value without a rich text entry", { fields: [{ field_key: "dev_description", field_value: "" }], multi_texts: [] }],
+    ["null", { fields: [{ field_key: "dev_description", field_value: null }] }],
+    ["an empty value in a map", { fields: { dev_description: "" } }],
+    ["only our own card", richFields(CARD, CARD_PLAIN)],
+  ])("writes the card over %s", async (_label, fields) => {
+    const { client, sync } = fixture({ revision: 2, fields });
     expect((await sync.syncTicket({ ticket, masterUserId: "u1" })).status).toBe("synced");
-    expect(written(client)[0]!.fieldValue.startsWith("—— Bug 卡片 r2")).toBe(true);
+    expect(written(client)[0]!.markdown.startsWith("—— Bug 卡片 r2")).toBe(true);
+    expect(written(client)[0]!.markdown).not.toContain("旧内容");
   });
 
   it.each([
-    ["a field map", { dev_description: "研发笔记" }],
-    ["a nested field map", { fields: { dev_description: "研发笔记" } }],
-    ["a nested pair array", { fields: { fields: [{ field_key: "dev_description", field_value: "研发笔记" }] } }],
-    ["key / value pairs", { work_item_fields: [{ key: "dev_description", value: "研发笔记" }] }],
-  ])("keeps the developers' notes when Meegle returns %s", async (_label, fields) => {
-    const { client, sync } = fixture({ fields });
-    expect((await sync.syncTicket({ ticket, masterUserId: "u1" })).status).toBe("synced");
-    expect(written(client)[0]!.fieldValue.startsWith("研发笔记\n\n—— Bug 卡片 r1")).toBe(true);
-  });
-
-  it.each([
+    ["Meegle gives words but not their formatting", { fields: [{ field_key: "dev_description", field_value: "研发笔记" }] }],
+    ["Meegle gives the document but no Markdown", { multi_texts: [{ field_key: "dev_description", field_value: { doc_text: "研发笔记", is_empty: false } }] }],
+    ["the two answers contradict each other", { fields: [{ field_key: "dev_description", field_value: "研发笔记" }], multi_texts: richFields("").multi_texts }],
     ["the field is not in the pair array", { fields: [{ field_key: "other", field_value: "x" }] }],
-    ["the field is not in the map", { other: "x" }],
     ["there are no fields at all", {}],
     ["the pair has no value", { fields: [{ field_key: "dev_description" }] }],
-    ["the map entry is undefined", { dev_description: undefined }],
     ["the value is a number", { dev_description: 5 }],
     ["the value is an object of an unknown shape", { dev_description: {} }],
-    ["the rich text has no words but is not empty", { dev_description: { doc_text: "", is_empty: false } }],
-    ["the rich text says empty but has words", { dev_description: { doc_text: "研发笔记", is_empty: true } }],
+    ["the rich text has no words but is not empty", richFields("", "", { is_empty: false })],
+    ["the rich text says empty but has words", richFields("", "研发笔记", { is_empty: true })],
   ])("writes nothing when %s, and can be retried", async (_label, fields) => {
     const { store, client, sync } = fixture({ fields });
     expect(await sync.syncTicket({ ticket, masterUserId: "u1" })).toMatchObject({ status: "failed", error: expect.stringContaining("为避免覆盖") });
     expect(client.updateWorkitem).not.toHaveBeenCalled();
     expect(store.setMeegleSync).toHaveBeenCalledWith("card-1", expect.objectContaining({ projectKey: "p1", workitemId: "w1" }), expect.objectContaining({ status: "failed" }), expect.any(String));
-    client.getWorkitemDetails.mockResolvedValueOnce([{ id: "w1", fields: { dev_description: "研发笔记" } }]);
+    client.getWorkitemsWithRichText.mockResolvedValueOnce([{ id: "w1", fields: richFields("研发笔记") }]);
     expect((await sync.syncTicket({ ticket, masterUserId: "u1", force: true })).status).toBe("synced");
-    expect(written(client)[0]!.fieldValue.startsWith("研发笔记\n\n")).toBe(true);
+    expect(written(client)[0]!.markdown.startsWith("研发笔记\n\n")).toBe(true);
   });
 
   it.each([
@@ -141,7 +151,7 @@ describe("Dev Description sync", () => {
     const { store, client, sync } = fixture({ content: old, ...(force ? { meegle: { syncStatus: "synced", syncedRevision: 1 } } : {}) });
     const result = await sync.syncTicket({ ticket, masterUserId: "u1", force });
     expect(result).toMatchObject({ status: "failed", errorCode: "BUG_CARD_SENSITIVE_CONTENT", error: expect.stringContaining(`问题现象 ${rule}`) });
-    expect(client.getWorkitemDetails).not.toHaveBeenCalled();
+    expect(client.getWorkitemsWithRichText).not.toHaveBeenCalled();
     expect(client.updateWorkitem).not.toHaveBeenCalled();
     expect(store.setMeegleSync).toHaveBeenCalledWith("card-1", expect.objectContaining({ workitemId: "w1" }),
       { status: "failed", errorCode: "BUG_CARD_SENSITIVE_CONTENT", hits: [{ field: "symptom", rule }] }, expect.any(String));
@@ -185,7 +195,7 @@ describe("Dev Description sync", () => {
     ["anything else", "write", new Error("SECRET"), "BUG_CARD_SYNC_FAILED"],
   ])("shows a fixed text for %s, and keeps the original only in the log", async (_label, phase, error, errorCode) => {
     const { store, client } = fixture();
-    if (phase === "read") client.getWorkitemDetails.mockRejectedValueOnce(error);
+    if (phase === "read") client.getWorkitemsWithRichText.mockRejectedValueOnce(error);
     if (phase === "write") client.updateWorkitem.mockRejectedValueOnce(error);
     const log = vi.fn();
     const sync = createDevDescriptionSync({ store: store as never, fieldKeyForType: () => "dev_description", log: { ...logger, error: log } as never,
@@ -210,7 +220,7 @@ describe("Dev Description sync", () => {
   it("does not read the field again when Meegle confirmed the write", async () => {
     const { client, sync } = fixture();
     await sync.syncTicket({ ticket, masterUserId: "u1" });
-    expect(client.getWorkitemDetails).toHaveBeenCalledTimes(1);
+    expect(client.getWorkitemsWithRichText).toHaveBeenCalledTimes(1);
   });
 
   it("reads the field back when the answer is incomplete, and trusts only the revision found there", async () => {
@@ -218,7 +228,7 @@ describe("Dev Description sync", () => {
     const run = async (after: unknown) => {
       const f = fixture({ revision: 2 });
       f.client.updateWorkitem.mockResolvedValueOnce({ confirmed: false });
-      f.client.getWorkitemDetails.mockResolvedValueOnce(back("")).mockResolvedValueOnce(back(after));
+      f.client.getWorkitemsWithRichText.mockResolvedValueOnce(back("")).mockResolvedValueOnce(back(after));
       return { ...f, result: await f.sync.syncTicket({ ticket, masterUserId: "u1" }) };
     };
     expect((await run({ doc_text: "—— Bug 卡片 r2（Octo 自动生成，请在工作台修改）——\n内容", is_empty: false })).result).toEqual({ status: "synced", revision: 2 });
@@ -240,7 +250,7 @@ describe("Dev Description sync", () => {
   it("fails with a clear reason when the field key is not configured", async () => {
     const { store, client } = fixture();
     const sync = createDevDescriptionSync({ store: store as never, createClient: async () => client as never, fieldKeyForType: () => undefined });
-    expect(await sync.syncTicket({ ticket, masterUserId: "u1" })).toMatchObject({ status: "failed", error: expect.stringContaining("Dev Description") });
+    expect(await sync.syncTicket({ ticket, masterUserId: "u1" })).toMatchObject({ status: "failed", error: expect.stringContaining("Description2") });
     expect(client.updateWorkitem).not.toHaveBeenCalled();
   });
 
@@ -257,7 +267,7 @@ describe("Dev Description sync", () => {
     const { store, client, sync } = fixture({ meegle: null, ticketLinks: ["https://meegle.example/p9/production_bug/detail/77"] });
     expect((await sync.syncTicket({ ticket, masterUserId: "u1" })).status).toBe("synced");
     expect(store.linkMeegle).toHaveBeenCalledWith("card-1", expect.objectContaining({ projectKey: "p9", typeKey: BUG_TYPE, workitemId: "77" }), expect.any(String));
-    expect(client.getWorkitemDetails).toHaveBeenCalledWith("p9", BUG_TYPE, ["77"]);
+    expect(client.getWorkitemsWithRichText).toHaveBeenCalledWith("p9", BUG_TYPE, ["77"]);
     expect(client.updateWorkitem).toHaveBeenCalledWith("p9", BUG_TYPE, "77", expect.any(Array));
   });
 

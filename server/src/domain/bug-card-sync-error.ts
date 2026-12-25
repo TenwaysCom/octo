@@ -15,17 +15,18 @@ export const BUG_CARD_SYNC_ERRORS = {
   MEEGLE_UNAVAILABLE: "暂时连不上 Meegle",
   MEEGLE_READ_FAILED: "读取 Meegle 工作项失败，可能没有权限或工作项已被删除",
   MEEGLE_WRITE_REFUSED: "Meegle 拒绝了这次写入，请检查你的编辑权限和字段配置",
-  MEEGLE_WRITE_UNCONFIRMED: "Meegle 没有确认写入成功，Dev Description 里也没有读到这一版卡片",
+  MEEGLE_WRITE_UNCONFIRMED: "Meegle 没有确认写入成功，Description2 里也没有读到这一版卡片",
   BUG_CARD_SENSITIVE_CONTENT: "卡片里疑似有密码、密钥或客户联系方式，这次没有写入，请删掉后保存",
-  DEV_DESCRIPTION_NOT_CONFIGURED: "还没有配置 Dev Description 字段，请联系管理员",
-  DEV_DESCRIPTION_UNREAD: "没有读到 Dev Description 的现有内容，为避免覆盖研发写的内容，这次没有写入；一直这样请联系管理员",
-  DEV_DESCRIPTION_FORMATTED: "Dev Description 里已有带格式的内容，为避免覆盖研发写的内容，这次没有写入，请手动把卡片内容贴进去",
+  DEV_DESCRIPTION_NOT_CONFIGURED: "还没有配置 Description2 字段，请联系管理员",
+  DEV_DESCRIPTION_UNREAD: "没有读清楚 Description2 的现有内容，为避免覆盖研发写的内容，这次没有写入；一直这样请联系管理员",
+  DEV_DESCRIPTION_FORMATTED: "Description2 里除了卡片还有带格式的内容，为避免覆盖研发写的内容，这次没有写入，请手动把卡片内容贴进去",
   BUG_CARD_SYNC_FAILED: "写入 Meegle 时出错，请联系管理员查看日志",
 } as const;
 
 /** Module names as the workbench shows them. */
 const FIELD_NAMES: Record<string, string> = {
   summary: "问题摘要",
+  conclusion: "结论",
   scope: "影响范围",
   otherIssues: "本工单的其他问题",
   location: "定位信息",
@@ -34,6 +35,7 @@ const FIELD_NAMES: Record<string, string> = {
   facts: "依据",
   rootCause: "根因",
   codeLocations: "代码定位",
+  noCodeLocation: "代码定位",
   fix: "修复方案",
   missing: "待确认事项",
 };
