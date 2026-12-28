@@ -2,7 +2,9 @@ import { createTestPostgresDatabase } from "../../adapters/postgres/test-db.js";
 import { PostgresWebSessionStore } from "../../adapters/postgres/web-session-store.js";
 import { PostgresLarkContactStore } from "../../adapters/postgres/lark-contact-store.js";
 import { PostgresResolvedUserStore, bindDirectoryIdentity } from "../../adapters/postgres/resolved-user-store.js";
-import { resolveLarkWebSessionIdentity } from "../lark-auth/lark-auth.service.js";
+import { PostgresLarkTokenStore } from "../../adapters/postgres/lark-token-store.js";
+import { testPolicy } from "../lark-auth/workspace-fixtures.test-support.js";
+import { getLarkWebProfile, resolveLarkWebSessionIdentity } from "../lark-auth/lark-auth.service.js";
 import type { Request, Response as ExpressResponse } from "express";
 import { createEmbedBinding } from "./dsh-bind.js";
 import { bindingHash, meegleEmbedLogin } from "./dsh-embed.js";
@@ -95,9 +97,16 @@ it("checks the real Octo session lookup again after the bound identity changes",
     f.create.mockImplementation(value => webSessionStore.create(value));
     await f.run();
     const { session } = f.res.json.mock.calls[0][0];
-    const read = () => resolveLarkWebSessionIdentity(session, { webSessionStore, resolvedUserStore, appId: "fixture", appSecret: "fixture" });
+    const deps = { webSessionStore, resolvedUserStore, tokenStore: new PostgresLarkTokenStore(db), appId: "fixture", appSecret: "fixture" };
+    const read = () => resolveLarkWebSessionIdentity(session, deps);
+    const profile = () => getLarkWebProfile(session, deps);
+    resolvedUserStore.workspacePolicy = async () => testPolicy(current.id, { meegle: 1, data: 1 });
+    await expect(profile()).resolves.toMatchObject({ ok: true, profile: { workspaceAccess: { dataQuery: true, dataQueryRequiresVerification: false } } });
+    resolvedUserStore.workspacePolicy = async () => testPolicy(current.id, { meegle: 1 });
+    await expect(profile()).resolves.toMatchObject({ ok: true, profile: { workspaceAccess: { dataQuery: false, dataQueryRequiresVerification: false } } });
     await expect(read()).resolves.toMatchObject({ ok: true, masterUserId: current.id, identityVerified: false });
     await resolvedUserStore.update({ ...current, meegleUserKey: null });
+    await expect(profile()).resolves.toMatchObject({ ok: false, errorCode: "UNAUTHENTICATED" });
     await expect(read()).resolves.toMatchObject({ ok: false, errorCode: "UNAUTHENTICATED" });
   } finally {
     await db.destroy();

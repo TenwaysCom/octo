@@ -925,7 +925,7 @@ async function resolveLarkWebSession(
   sessionToken: string | undefined,
   overrides?: Partial<LarkAuthServiceDeps>,
 ): Promise<
-  | { ok: true; masterUserId: string; baseUrl: string; identityVerified: boolean; tenantKey?: string; workspaceAccess: WebWorkspaceAccess; approvalScope: ApprovalScope; meegleUserKey?: string; user: LarkWebAuthUser }
+  | { ok: true; masterUserId: string; baseUrl: string; identityVerified: boolean; dataIdentityVerified: boolean; tenantKey?: string; workspaceAccess: WebWorkspaceAccess; approvalScope: ApprovalScope; meegleUserKey?: string; user: LarkWebAuthUser }
   | { ok: false; errorCode: string; errorMessage: string }
 > {
   if (!sessionToken) {
@@ -939,19 +939,24 @@ async function resolveLarkWebSession(
   }
 
   const user = await getResolvedStore(deps).getById(session.masterUserId);
-  if (!user || user.status !== "active" || (sessionToken.startsWith("embed.") && sessionToken.split(".")[1] !== bindingHash(user))) {
+  const embedded = sessionToken.startsWith("embed.");
+  if (!user || user.status !== "active" || (embedded && (!user.larkTenantKey || !user.larkId ||
+      !user.meegleBaseUrl || !user.meegleUserKey || sessionToken.split(".")[1] !== bindingHash(user)))) {
     return { ok: false, errorCode: "UNAUTHENTICATED", errorMessage: "User is unavailable." };
   }
 
   const policy = user.larkTenantKey ? await getResolvedStore(deps).workspacePolicy?.(user.larkTenantKey) : undefined;
   const workspaceAccess = effectiveAccess(policy, user.id);
+  const identityVerified = sessionToken.startsWith(VERIFIED_WEB_SESSION_PREFIX);
   return {
     ok: true,
     workspaceAccess,
     approvalScope: approvalScope(workspaceAccess, policy),
     masterUserId: session.masterUserId,
     baseUrl: session.baseUrl,
-    identityVerified: sessionToken.startsWith(VERIFIED_WEB_SESSION_PREFIX),
+    identityVerified,
+    // A server-issued Meegle session proves the bound identity for Data, never for Lark account binding.
+    dataIdentityVerified: identityVerified || embedded,
     tenantKey: user.larkTenantKey ?? undefined,
     meegleUserKey: user.meegleUserKey ?? undefined,
     user: {
@@ -1024,8 +1029,8 @@ export async function getLarkWebProfile(
       },
       workspaceAccess: {
         ...roleAccess,
-        dataQuery: roleAccess.dataQuery && session.identityVerified,
-        dataQueryRequiresVerification: roleAccess.dataQuery && !session.identityVerified,
+        dataQuery: roleAccess.dataQuery && session.dataIdentityVerified,
+        dataQueryRequiresVerification: roleAccess.dataQuery && !session.dataIdentityVerified,
       },
       larkAuthorization: {
         status: status.status === "ready" ? "ready" : "require_auth",

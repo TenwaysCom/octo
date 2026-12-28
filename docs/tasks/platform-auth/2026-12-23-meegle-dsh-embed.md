@@ -2,7 +2,7 @@
 title: "Meegle 工作项内嵌 DSH 免登"
 module: "platform-auth"
 status: in_progress
-requirement_version: 7
+requirement_version: 8
 created_on: 2026-12-23
 updated_on: 2026-12-25
 closed_on: null
@@ -15,12 +15,13 @@ related:
 
 ## 目标
 
-现有 Meegle 企业插件在工作项内通过 JSSDK 打开 DSH，沿用当前 Octo 账号和来源权限。普通 Web、Lark H5 与数据查询登录保持原策略。
+现有 Meegle 企业插件在工作项内通过 JSSDK 打开 DSH，沿用当前 Octo 账号和来源权限。普通 Web 和 Lark H5 保持原策略。已核验且绑定仍有效的 Meegle 免登会话沿用当前角色的 Data 权限。
 
 ## 验收标准
 
 - [x] 仅接受 DSH 服务凭据和一次性授权码。通过现有插件的 OpenAPI 取得租户和用户，拒绝前端指定身份、跨租户和冲突账号。
 - [x] 本地覆盖确认绑定、拒绝重复确认和用户解绑后会话失效。
+- [x] 对比有无 Data 权限、撤权和解绑后的档案，确保免登不能代替 Lark 登录确认绑定。
 - [ ] 测试空间核对真实授权码、Lark 登录、通讯录匹配、绑定、撤权及原有插件功能。
 
 ## 背景与范围
@@ -41,6 +42,7 @@ related:
 | --- | --- | --- | --- | --- |
 | 2026-12-23 | r5 | in_progress | Octo 服务构建和 36 项测试通过 | 真实租户、正式代理和 LPM 安装待联调 |
 | 2026-12-24 | r7 | in_progress | 增加共享列表的单据可见性检查和回归断言 | 未运行本轮新增用例，未部署 |
+| 2026-12-25 | r8 | in_progress | 本地构建与认证、平台数据等 120 项测试通过。Octo 免登及档案接口与 DSH 客户端在本地串联验证角色撤销、恢复和解绑 | 使用模拟平台身份，未部署或修改真实会话 |
 
 ## 验证
 
