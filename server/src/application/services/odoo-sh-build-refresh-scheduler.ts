@@ -73,7 +73,7 @@ export class OdooShBuildRefreshScheduler {
       } catch {
         schedulerLogger.error({
           actionRunId, layer: "server", stage: "server.auth_notification.failed",
-          errorCode: "ODOO_DEVOPS_AUTH_NOTIFICATION_FAILED",
+          operation: "notifyAuthFailure", environments: authFailures, errorCode: "ODOO_DEVOPS_AUTH_NOTIFICATION_FAILED",
         }, "ODOO_DEVOPS_AUTH_NOTIFICATION_FAILED");
       }
     }
@@ -82,6 +82,7 @@ export class OdooShBuildRefreshScheduler {
     } catch {
       schedulerLogger.error({
         actionRunId, layer: "server", stage: "server.sync_notification.failed",
+        operation: "recordRefreshCycle", environments: results.map((r) => r.environment),
         errorCode: "ODOO_SH_SYNC_NOTIFICATION_FAILED",
       }, "ODOO_SH_SYNC_NOTIFICATION_FAILED");
     }

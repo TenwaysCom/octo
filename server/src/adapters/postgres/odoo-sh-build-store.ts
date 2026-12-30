@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { sql, type Kysely, type Selectable } from "kysely";
+import type { OdooDevopsEnvironment } from "../odoo-devops/odoo-devops-branches-client.js";
 import { PostgresMessageOutboxStore, type OutgoingMessage } from "./message-outbox-store.js";
 import { getSharedDatabase } from "./database.js";
 import type { DatabaseSchema } from "./schema.js";
@@ -169,7 +170,11 @@ export class PostgresOdooShBuildStore {
   }
 
   /** Only failed regions have a row. A success ends the incident, including its deduplication window. */
-  async recordRefreshCycle(deployment: string, failed: string[], succeeded: string[]) {
+  async recordRefreshCycle({ deployment, failed, succeeded }: {
+    deployment: string;
+    failed: OdooDevopsEnvironment[];
+    succeeded: OdooDevopsEnvironment[];
+  }) {
     return this.database.transaction().execute(async (tx) => {
       if (succeeded.length) {
         await tx.deleteFrom("odoo_sh_refresh_failures").where("deployment", "=", deployment)

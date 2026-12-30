@@ -12,15 +12,15 @@ async function setup() {
   const getByGithubId = vi.fn().mockResolvedValue({ status: "active", larkId: "ou_user", larkName: "Test" });
   const recipients = { users: { getByGithubId }, recipientGithubLogins: ["test"], chatId: "alert-chat" };
   const failures = new Map<OdooDevopsEnvironment, Error>();
-  function scheduler(deployment = "production", threshold = 3) {
+  function scheduler(deployment = "production", threshold = 3, enabled = true) {
     const auth = new OdooDevopsAuthNotificationService({ ...recipients, outbox, sessionFingerprint: "test-fingerprint" });
-    const sync = new OdooShSyncNotificationService({ ...recipients, store, deployment, threshold });
+    const sync = new OdooShSyncNotificationService({ recipients: enabled ? recipients : undefined, store, deployment, threshold });
     return new OdooShBuildRefreshScheduler({
       async refresh(environment) {
         const error = failures.get(environment);
         if (error) throw error;
       },
-      notifyAuthFailure: (input) => auth.notify(input),
+      notifyAuthFailure: enabled ? (input) => auth.notify(input) : undefined,
       recordCycle: (id, results) => sync.recordCycle(id, results),
     });
   }
@@ -75,6 +75,28 @@ it("counts scheduled failures by deployment and region across restarts, deduplic
     expect(final).toHaveLength(4);
     expect(new Set(final.map((m) => m.idempotency_key)).size).toBe(4);
     expect(final.filter((m) => m.text.includes("EU 连续 3 轮"))).toHaveLength(2);
+  } finally { await fixture.close(); }
+});
+
+it("clears resolved incidents even when alerts are disabled between restarts", async () => {
+  const fixture = await setup();
+  try {
+    const { scheduler, failures, messages } = fixture;
+    failures.set("eu", new Error("502"));
+    await scheduler(" ", 1).runCycle();
+    expect((await messages())[0].text).toContain("development");
+    failures.delete("eu");
+    failures.set("uk", new Error("502"));
+    await scheduler("development", 1, false).runCycle();
+    expect(await messages()).toHaveLength(1);
+    failures.set("eu", new Error("502"));
+    await scheduler("development", 2).runCycle();
+    expect(await messages()).toHaveLength(1);
+    await scheduler("development", 2).runCycle();
+    const rows = await messages();
+    expect(rows).toHaveLength(2);
+    expect(rows[1].text).toContain("EU 连续 2 轮");
+    expect(rows[1].text).toContain("UK 连续 2 轮");
   } finally { await fixture.close(); }
 });
 

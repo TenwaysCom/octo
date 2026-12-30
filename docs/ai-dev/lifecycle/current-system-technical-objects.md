@@ -869,7 +869,7 @@ DevOps 登录失效告警通过 `scheduler.tasks.odooSh.authFailureNotification`
 
 定时刷新收集 adapter 的类型化 `ODOO_DEVOPS_AUTH_REQUIRED`（现有 401/403/重定向鉴权映射），将同轮失败环境合并成一条完整消息交给通用 outbox。网络错误、5xx 和未配置不会触发登录失效告警。会话 SHA-256 摘要与群组成幂等键，原始会话不进入消息、队列或日志；同一会话同一群跨轮次及重启只入队一次，更换会话后再次失效可以通知。该策略不发送定期催办或恢复通知，也不会因接收人列表修改补发同一会话的既有通知。准备失败可在下一轮重试，投递失败沿用通用发送器策略。配置修改后重启 Server 生效；实现与验证边界见[任务记录](../../tasks/platform-auth/2026-11-02-odoo-devops-session-rejected.md)。
 
-定时同步连续失败告警沿用上述开关、群和接收人。`scheduler.tasks.odooSh.syncFailureThreshold` 为正整数，默认 3。只统计启动首轮和定时轮次，按 `NODE_ENV` 和区域独立计数。鉴权失败计入未成功的轮次，当轮仅走鉴权通知。若随后仍因 5xx、超时或数据校验等问题失败，达到阈值的区域合并入队。页面单独发起的刷新不计数。
+定时同步连续失败告警沿用上述开关、群和接收人。`scheduler.tasks.odooSh.syncFailureThreshold` 为正整数，默认 3。只统计启动首轮和定时轮次，按 `NODE_ENV` 和区域独立计数。部署名去除两端空白并转为小写，缺省或空白时使用 `development`。关闭告警时不累加失败，仍清理成功区域的旧故障。鉴权失败计入未成功的轮次，当轮仅走鉴权通知。若随后仍因 5xx、超时或数据校验等问题失败，达到阈值的区域合并入队。页面单独发起的刷新不计数。
 
 Server 在 PostgreSQL 的 `odoo_sh_refresh_failures` 中为每个持续失败的区域保留一行，记录故障 ID、次数和入队标记。成功删除对应行。达到阈值后，锁定仍有效的故障行，在同一事务写入 `message_outbox` 并标记已入队。重启不重复提醒，准备失败在下次仍失败时重试。数据库不可用时可能漏记该轮，记录安全错误码 `ODOO_SH_SYNC_NOTIFICATION_FAILED`，不阻断后续调度。具体证据见[任务记录](../../tasks/platform-sync/2026-12-30-odoo-sync-alerts.md)。
 

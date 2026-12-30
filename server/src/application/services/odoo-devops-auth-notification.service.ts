@@ -24,7 +24,10 @@ export class OdooDevopsAuthNotificationService {
 
   async notify(input: { actionRunId: string; environments: OdooDevopsEnvironment[] }): Promise<void> {
     if (this.queued || !input.environments.length) return;
-    const context = { actionRunId: input.actionRunId, layer: "server", stage: "server.auth_notification.prepare" };
+    const context = {
+      actionRunId: input.actionRunId, layer: "server", stage: "server.auth_notification.prepare",
+      operation: "notifyAuthFailure", environments: input.environments,
+    };
     const mentionText = await resolveMentions(this.deps, context);
     const text = [
       "【Octo / Odoo.sh 登录态失效】",
@@ -44,17 +47,20 @@ export class OdooDevopsAuthNotificationService {
 }
 
 export class OdooShSyncNotificationService {
-  constructor(private readonly deps: AlertRecipients & {
+  constructor(private readonly deps: {
+    recipients?: AlertRecipients;
     store: Pick<PostgresOdooShBuildStore, "recordRefreshCycle" | "queueRefreshAlert">;
-    deployment: string;
+    deployment?: string;
     threshold: number;
   }) {}
 
   async recordCycle(actionRunId: string, results: RefreshOutcome[]): Promise<void> {
-    const { deployment, store, threshold, chatId } = this.deps;
+    const { store, threshold, recipients } = this.deps;
+    const deployment = this.deps.deployment?.trim().toLowerCase() || "development";
     const failed = results.filter((r) => r.status !== "success").map((r) => r.environment);
     const succeeded = results.filter((r) => r.status === "success").map((r) => r.environment);
-    const incidents = await store.recordRefreshCycle(deployment, failed, succeeded);
+    const incidents = await store.recordRefreshCycle({ deployment, failed: recipients ? failed : [], succeeded });
+    if (!recipients) return;
     // Auth rejections count as unsuccessful syncs, but have their own immediate alert.
     const due = results.flatMap(({ environment, status }) => {
       const row = incidents.find((incident) => incident.environment === environment);
@@ -62,11 +68,14 @@ export class OdooShSyncNotificationService {
     });
     if (!due.length) return;
 
-    const mentions = await resolveMentions(this.deps, { actionRunId, layer: "server", stage: "server.sync_notification.prepare" });
+    const mentions = await resolveMentions(recipients, {
+      actionRunId, layer: "server", stage: "server.sync_notification.prepare", operation: "notifySyncFailure",
+      environments: due.map((row) => row.environment),
+    });
     const ids = due.map((row) => row.incident_id);
     await store.queueRefreshAlert(deployment, ids, {
       idempotencyKey: `odoo-sh-sync-failed:${deployment}:${ids.join(":")}`,
-      chatId,
+      chatId: recipients.chatId,
       text: [
         "【Octo / Odoo.sh 定时同步连续失败】",
         ...(mentions ? [mentions] : []),
@@ -79,7 +88,9 @@ export class OdooShSyncNotificationService {
   }
 }
 
-async function resolveMentions(deps: AlertRecipients, context: { actionRunId: string; layer: string; stage: string }) {
+async function resolveMentions(deps: AlertRecipients, context: {
+  actionRunId: string; layer: string; stage: string; operation: string; environments: string[];
+}) {
   const logins = [...new Set(deps.recipientGithubLogins.map((login) => login.trim().toLowerCase()))];
   const users = await Promise.all(logins.map((login) => deps.users.getByGithubId(login)));
   const mentions = new Map<string, string>();
@@ -92,7 +103,9 @@ async function resolveMentions(deps: AlertRecipients, context: { actionRunId: st
     }
   }
   if (unresolvedRecipientCount) {
-    notificationLogger.warn({ ...context, unresolvedRecipientCount, errorCode: "ODOO_DEVOPS_AUTH_RECIPIENT_UNRESOLVED" }, "ODOO_DEVOPS_AUTH_RECIPIENT_UNRESOLVED");
+    const errorCode = context.operation === "notifyAuthFailure"
+      ? "ODOO_DEVOPS_AUTH_RECIPIENT_UNRESOLVED" : "ODOO_SH_SYNC_RECIPIENT_UNRESOLVED";
+    notificationLogger.warn({ ...context, unresolvedRecipientCount, errorCode }, errorCode);
   }
   return [...mentions].map(([openId, name]) => `<at user_id="${escapeLarkText(openId)}">${escapeLarkText(name)}</at>`).join(" ");
 }

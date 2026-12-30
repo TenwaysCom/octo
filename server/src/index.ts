@@ -699,16 +699,16 @@ if (process.env.NODE_ENV !== "test" && process.env.VITEST !== "true") {
     outbox: new PostgresMessageOutboxStore(),
     sessionFingerprint: createHash("sha256").update(ODOO_DEVOPS_SESSION.trim()).digest("hex"),
   });
-  const syncNotification = recipients && new OdooShSyncNotificationService({
-    ...recipients,
+  const syncNotification = new OdooShSyncNotificationService({
+    recipients,
     store: odooShBuildStore,
-    deployment: process.env.NODE_ENV?.trim().toLowerCase() || "development",
+    deployment: process.env.NODE_ENV,
     threshold: tasks.odooSh.syncFailureThreshold,
   });
   const odooShBuildRefreshScheduler = new OdooShBuildRefreshScheduler({
     refresh: (environment) => odooDevopsBranchesService.refresh(environment),
     intervalMs: tasks.odooSh.intervalMinutes * 60_000,
-    recordCycle: syncNotification?.recordCycle.bind(syncNotification),
+    recordCycle: (id, results) => syncNotification.recordCycle(id, results),
     notifyAuthFailure: odooDevopsAuthNotification ? (input) => odooDevopsAuthNotification.notify(input) : undefined,
   });
   if (tasks.odooSh.enabled && ODOO_DEVOPS_SESSION) odooShBuildRefreshScheduler.start();
