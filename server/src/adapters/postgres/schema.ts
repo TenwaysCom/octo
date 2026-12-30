@@ -603,6 +603,13 @@ export interface DatabaseSchema {
     created_at: string;
     updated_at: string;
   };
+  odoo_sh_refresh_failures: {
+    deployment: string;
+    environment: string;
+    incident_id: string;
+    failures: number;
+    queued: boolean;
+  };
   odoo_sh_build_sync_state: {
     environment: string;
     project_id: number;

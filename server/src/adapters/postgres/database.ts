@@ -1422,6 +1422,7 @@ export async function resetPostgresDatabase(db: Kysely<DatabaseSchema>): Promise
   await sql`DROP TABLE IF EXISTS odoo_sh_build_notifications`.execute(db);
   await sql`DROP TABLE IF EXISTS odoo_sh_builds`.execute(db);
   await sql`DROP TABLE IF EXISTS message_outbox`.execute(db);
+  await sql`DROP TABLE IF EXISTS odoo_sh_refresh_failures`.execute(db);
   await sql`DROP TABLE IF EXISTS odoo_sh_build_sync_state`.execute(db);
   await sql`DROP TABLE IF EXISTS lark_base_ticket_octo`.execute(db);
   await sql`DROP TABLE IF EXISTS github_pr_octo`.execute(db);
@@ -1502,6 +1503,15 @@ export async function closeSharedDatabase(): Promise<void> {
 
 /** Scoped migration for the build notification workflow. */
 export async function ensureOdooShBuildSchema(db: Kysely<DatabaseSchema>): Promise<void> {
+  await db.schema.createTable("odoo_sh_refresh_failures").ifNotExists()
+    .addColumn("deployment", "text", (column) => column.notNull())
+    .addColumn("environment", "text", (column) => column.notNull())
+    .addColumn("incident_id", "text", (column) => column.notNull())
+    .addColumn("failures", "integer", (column) => column.notNull())
+    .addColumn("queued", "boolean", (column) => column.notNull())
+    .addPrimaryKeyConstraint("odoo_sh_refresh_failures_pkey", ["deployment", "environment"])
+    .execute();
+
   await db.schema.createTable("odoo_sh_build_sync_state").ifNotExists()
     .addColumn("environment", "text", (column) => column.notNull())
     .addColumn("project_id", "integer", (column) => column.notNull())

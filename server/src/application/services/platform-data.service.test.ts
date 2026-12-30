@@ -285,7 +285,7 @@ describe("PlatformDataService", () => {
         environment,
         project_id: 42,
         project_name: "Odoo",
-        total: 1,
+        total: 2,
         items: [{
           database_id: 101,
           branch: "feature/m-123",
@@ -294,6 +294,9 @@ describe("PlatformDataService", () => {
           last_build_result: "success",
           odoo_branch: "17.0",
           connect_url: null,
+        }, {
+          database_id: null, branch: "feature/m-123-extra", stage: "dev",
+          last_build_status: "", last_build_result: "", odoo_branch: "", connect_url: null,
         }],
         cached: false,
       })),

@@ -2,6 +2,14 @@
 
 Record concise compiler/runtime errors, failed commands, wrong assumptions, and their verified fixes here. Redact secrets, cookies, tokens, and sensitive payloads.
 
+## [ERR-20261230-001] Odoo.sh 分支查询同时出现 AUTH_REJECTED 与 ODOOSH_REMOTE_ERROR
+
+**Error**　Octo 报 `ODOO_DEVOPS_BRANCHES_AUTH_REJECTED` 时，测试服务会话被拒可能掩盖 DevOps 的分支解析错误。独立的 builds 成功也无法证明 branches 正常。
+
+**Fix**　用同一环境独立授权依次核验身份、branches 和 builds，分别验证响应结构与 PR 展示。只记录状态码、区域和计数。
+
+source: [Odoo.sh 定时同步连续失败告警与测试会话核验](../docs/tasks/platform-sync/2026-12-30-odoo-sync-alerts.md)
+
 ## [ERR-20261218-002] lark-sdk-websocket-cache-timer
 
 **Error**　`@larksuiteoapi/node-sdk` 1.64.0 的 `WSClient` 构造时为缓存创建 10 秒循环定时器，关闭连接后仍会阻止进程退出。反复创建客户端会累积定时器。

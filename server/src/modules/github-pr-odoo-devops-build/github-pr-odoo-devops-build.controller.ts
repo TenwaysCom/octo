@@ -1,3 +1,4 @@
+import { hasObservedBuild } from "../../domain/odoo-sh-builds.js";
 import { ZodError } from "zod";
 
 import type { GitHubClient } from "../../adapters/github/github-client.js";
@@ -96,7 +97,7 @@ export function createWebGitHubPrOdooDevopsBuildController(deps: {
         state: "ready",
         environment,
         headRef,
-        build: matchedBuild ? {
+        build: matchedBuild && hasObservedBuild(matchedBuild.last_build_status, matchedBuild.last_build_result) ? {
           branch: matchedBuild.branch,
           status: matchedBuild.last_build_status,
           result: matchedBuild.last_build_result,

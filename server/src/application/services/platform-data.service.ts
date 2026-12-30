@@ -1,3 +1,4 @@
+import { hasObservedBuild } from "../../domain/odoo-sh-builds.js";
 import {
   PostgresPlatformSyncStore,
   type GitHubPullRequestSyncRef,
@@ -248,6 +249,7 @@ export class PlatformDataService {
         states.set(environment, result);
         if (result.state !== "ready") return;
         for (const branch of result.snapshot.items) {
+          if (!hasObservedBuild(branch.last_build_status, branch.last_build_result)) continue;
           const builds = buildsByBranch.get(branch.branch) ?? [];
           builds.push({
             environment,

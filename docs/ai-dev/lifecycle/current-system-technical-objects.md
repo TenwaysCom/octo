@@ -742,6 +742,8 @@ Meegle 工作项快速关联 PR 采用本地候选、远端写入的独立路径
 
 旧单 PR/单环境接口的冷缓存 202 响应可由调用方轮询；Meegle 页面批量模式不返回 202。已有但过期的环境快照立即标为旧数据，同时在后台刷新，用户下次打开可获取新状态。Redis 不可用时保留进程内 30 分钟 TTL 兜底；这不是跨重启持久化保证。
 
+分支快照保留未构建分支。当构建状态和结果同时为空时，单个 PR 的构建接口返回 `ready` 和 `build: null`，批量构建结果及 PR 列表、预览跳过该构建。仍在测试且尚无结果的状态正常展示。
+
 GitHub PR 列表及预览也通过 `getOrStartRefresh` 读取环境缓存，不等待 Odoo DevOps 上游刷新。返回 `odooShBuildState`（`ready/refreshing/unavailable/unmapped`）和 `odooShBuildStale`，空构建数组不能单独代表无构建；只有 ready 的空结果才表示已确认无构建。旧快照立即展示并标注旧数据，冷缓存 refreshing 的状态展示通过构建接口补查。环境刷新失败后，冷缓存与旧缓存页面读取均冷却 30 秒；同步 list 入口也遵守失败冷却，显式/定时 refresh 仍可强制刷新。
 
 FE 构建状态组件在同一标签页按 API base、owner、repo、PR 编号和 headRef 共享请求、轮询与结果。202 使用 1/2/4/8/8 秒退避，最多共 6 次请求，单次请求超时 10 秒；503/其他失败立即停止，成功与失败结果保留 30 秒供重复挂载复用。最后一个组件卸载时取消后续轮询，在途响应不再通知已卸载组件。终态不自动周期刷新；冷却结束后新挂载可重新尝试。显式清除 DevOps 缓存同时失效 FE 构建共享缓存和 PR 预览缓存，并忽略重置前的迟到结果。实现及验证见 [构建请求优化任务](../../tasks/platform-data/2026-09-24-odoo-build-request-volume.md)。
@@ -866,6 +868,10 @@ Odoo.sh 业务同步与通用消息发送是两个独立调度的 Server-owned W
 DevOps 登录失效告警通过 `scheduler.tasks.odooSh.authFailureNotification` 单独配置 `enabled`、`chatId` 和 `recipientGithubLogins`，旧配置默认关闭，群缺省继承 Odoo.sh 群。接收人的 GitHub 登录名通过既有唯一 active 用户绑定解析成 Lark @；未绑定时仍生成群通知并记录未解析人数，不猜测用户身份。告警与构建失败的 `notificationEnvironments` 无关，覆盖共享会话访问的 EU/UK/US。
 
 定时刷新收集 adapter 的类型化 `ODOO_DEVOPS_AUTH_REQUIRED`（现有 401/403/重定向鉴权映射），将同轮失败环境合并成一条完整消息交给通用 outbox。网络错误、5xx 和未配置不会触发登录失效告警。会话 SHA-256 摘要与群组成幂等键，原始会话不进入消息、队列或日志；同一会话同一群跨轮次及重启只入队一次，更换会话后再次失效可以通知。该策略不发送定期催办或恢复通知，也不会因接收人列表修改补发同一会话的既有通知。准备失败可在下一轮重试，投递失败沿用通用发送器策略。配置修改后重启 Server 生效；实现与验证边界见[任务记录](../../tasks/platform-auth/2026-11-02-odoo-devops-session-rejected.md)。
+
+定时同步连续失败告警沿用上述开关、群和接收人。`scheduler.tasks.odooSh.syncFailureThreshold` 为正整数，默认 3。只统计启动首轮和定时轮次，按 `NODE_ENV` 和区域独立计数。鉴权失败计入未成功的轮次，当轮仅走鉴权通知。若随后仍因 5xx、超时或数据校验等问题失败，达到阈值的区域合并入队。页面单独发起的刷新不计数。
+
+Server 在 PostgreSQL 的 `odoo_sh_refresh_failures` 中为每个持续失败的区域保留一行，记录故障 ID、次数和入队标记。成功删除对应行。达到阈值后，锁定仍有效的故障行，在同一事务写入 `message_outbox` 并标记已入队。重启不重复提醒，准备失败在下次仍失败时重试。数据库不可用时可能漏记该轮，记录安全错误码 `ODOO_SH_SYNC_NOTIFICATION_FAILED`，不阻断后续调度。具体证据见[任务记录](../../tasks/platform-sync/2026-12-30-odoo-sync-alerts.md)。
 
 PM2 ecosystem 仅在 `NODE_ENV=production` 时注册 API Server 与独立 platform-sync-worker；其他环境只注册 API Server。此进程配置不关闭上述 Server 内调度，既有非 production Worker 的移除步骤见 [平台同步运行说明](../../tenways-octo/it-platform-sync.md)。
 
