@@ -44,6 +44,22 @@ const draftSchema = z.discriminatedUnion("record", [
   }).strict(),
 ]);
 
+const findingText = z.string().trim().min(1).max(500);
+const auditSchema = z.object({
+  decision: z.enum(["pass", "revise", "manual"]),
+  issues: z.array(z.object({
+    kind: z.enum(["fix", "manual"]),
+    claim: findingText,
+    sources: z.array(z.string().regex(/^(?:M[1-9][0-9]{0,7}|F1)$/)).min(1).max(20),
+    problem: findingText,
+    suggestion: findingText,
+  }).strict()).max(16),
+}).strict().refine(({ decision, issues }) => {
+  if (issues.some(issue => issue.kind === "manual")) return decision === "manual";
+  return decision === (issues.length ? "revise" : "pass");
+});
+const revisionSchema = z.object({ markdown: z.string().trim().min(1).max(16000) }).strict();
+
 interface TicketKcsCliDeps {
   openDatabase: () => ReturnType<typeof createPostgresDatabase>;
   createCompletionClient: () => ReturnType<typeof createTicketSummaryJsonCompletionClient>;
@@ -307,13 +323,13 @@ async function checkSyncReadiness([baseId, tableId, maxAgeMinutes]: [string, str
   }
 }
 
-async function renderDraft(deps: TicketKcsCliDeps) {
+async function complete(deps: TicketKcsCliDeps, schema: z.ZodType) {
   const prompt = deps.readPrompt(360000).trim();
   if (!prompt || prompt.length > 90000) throw new Error("Invalid KCS prompt.");
   const result = await deps.createCompletionClient().createJsonCompletion({
     prompt, actionRunId: randomUUID(), reasoningEffort: "low",
   });
-  deps.write(JSON.stringify(draftSchema.parse(JSON.parse(result.content))) + "\n");
+  deps.write(JSON.stringify(schema.parse(JSON.parse(result.content))) + "\n");
 }
 
 export async function runTicketKcs(argv: string[], deps: TicketKcsCliDeps): Promise<0 | 1 | 3> {
@@ -326,7 +342,9 @@ export async function runTicketKcs(argv: string[], deps: TicketKcsCliDeps): Prom
       const trace = createImageTrace(action, args, deps.imageLogContext, deps.imageLogger);
       if (action === "image") await downloadImage(args, deps, trace);
       else await inspectImage(args, deps, trace);
-    } else if (action === "render" && !args.length) await renderDraft(deps);
+    } else if (action === "render" && !args.length) await complete(deps, draftSchema);
+    else if (action === "audit" && !args.length) await complete(deps, auditSchema);
+    else if (action === "revise" && !args.length) await complete(deps, revisionSchema);
     else throw new Error("Unknown ticket-kcs action.");
     return 0;
   } catch {
