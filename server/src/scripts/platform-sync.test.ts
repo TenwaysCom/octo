@@ -438,6 +438,7 @@ describe("background task configuration", () => {
       github: [{ owner: "acme", repo: "app" }],
       scheduler: { enabled: true, tasks: { odooSh: { chatId: "build-chat" } } },
     }).scheduler);
+    expect(tasks.odooSh.syncFailureThreshold).toBe(3);
     expect(tasks.odooSh.authFailureNotification).toEqual({
       enabled: false, chatId: "build-chat", recipientGithubLogins: [],
     });
@@ -461,16 +462,18 @@ describe("background task configuration", () => {
     const parse = (enabled: boolean, builds: boolean, delivery: boolean) => resolveBackgroundTaskConfig(parsePlatformSyncConfig({
       github: [{ owner: "acme", repo: "app" }],
       scheduler: { enabled, tasks: {
-        odooSh: { enabled: builds, intervalMinutes: 7, chatId: "chat" },
+        odooSh: { enabled: builds, intervalMinutes: 7, syncFailureThreshold: 2, chatId: "chat" },
         messageDelivery: { enabled: delivery, pollIntervalSeconds: 11, maxAttempts: 4 },
       } },
     }).scheduler);
-    expect(parse(true, true, false)).toMatchObject({ odooSh: { enabled: true, intervalMinutes: 7, chatId: "chat" }, messageDelivery: { enabled: false, pollIntervalSeconds: 11, maxAttempts: 4 } });
+    expect(parse(true, true, false)).toMatchObject({ odooSh: { enabled: true, intervalMinutes: 7, syncFailureThreshold: 2, chatId: "chat" }, messageDelivery: { enabled: false, pollIntervalSeconds: 11, maxAttempts: 4 } });
     expect(parse(true, false, true)).toMatchObject({ odooSh: { enabled: false }, messageDelivery: { enabled: true } });
     expect(parse(false, true, true)).toMatchObject({ odooSh: { enabled: false }, messageDelivery: { enabled: false } });
   });
 
   it.each([
+    { odooSh: { syncFailureThreshold: 0 } }, { odooSh: { syncFailureThreshold: 1.5 } },
+    { odooSh: { syncFailureThreshold: "3" } },
     { odooSh: { authFailureNotification: { enabled: "true" } } },
     { odooSh: { authFailureNotification: { chatId: " " } } },
     { odooSh: { authFailureNotification: { recipientGithubLogins: [" "] } } },

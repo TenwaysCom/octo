@@ -111,6 +111,20 @@ describe("web GitHub PR Odoo DevOps build controller", () => {
     expect(odooDevopsBranchesService.getOrStartRefresh).toHaveBeenCalledWith("eu");
   });
 
+  it("returns ready with no build for a matching branch that has never built", async () => {
+    const controller = createWebGitHubPrOdooDevopsBuildController({
+      odooDevopsBranchesService: { listBuildStatuses: vi.fn(), getOrStartRefresh: vi.fn().mockResolvedValue({
+        state: "ready", stale: false, snapshot: { ...snapshot, items: [
+          { ...snapshot.items[0], database_id: null, last_build_status: "", last_build_result: "" },
+        ] },
+      }) },
+      ensureSession: vi.fn().mockResolvedValue({ ok: true, workspaceAccess: testAccess({ github: 1 }) }),
+    });
+    await expect(controller({ cookieHeader: undefined, query: {
+      owner: "TenwaysCom", repo: "Tenways", pullNumber: 1140, headRef: "feature/m-1140",
+    } })).resolves.toMatchObject({ statusCode: 200, body: { ok: true, data: { state: "ready", build: null } } });
+  });
+
   it("returns 202 while an environment snapshot is refreshing", async () => {
     const githubClient = { getPullRequest: vi.fn() };
     const odooDevopsBranchesService = { listBuildStatuses: vi.fn(), getOrStartRefresh: vi.fn().mockResolvedValue({ state: "refreshing" }) };

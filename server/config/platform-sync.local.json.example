@@ -77,6 +77,7 @@
         "enabled": true,
         "intervalMinutes": 30,
         "chatId": "oc_a50cf5c83845e52e007b0394ad3e4470",
+        "syncFailureThreshold": 3,
         "authFailureNotification": {
           "enabled": false,
           "chatId": "oc_a50cf5c83845e52e007b0394ad3e4470",

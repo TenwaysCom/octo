@@ -6,6 +6,11 @@ export const ODOO_SH_BUILD_REFRESH_INTERVAL_MS = 30 * 60 * 1000;
 const ENVIRONMENTS: OdooDevopsEnvironment[] = ["eu", "uk", "us"];
 const schedulerLogger = logger.child({ module: "odoo-sh-build-refresh-scheduler" });
 
+export type RefreshOutcome = {
+  environment: OdooDevopsEnvironment;
+  status: "success" | "auth" | "failed";
+};
+
 /** Server-owned timer; refresh itself performs validation, durable sync and notification queuing. */
 export class OdooShBuildRefreshScheduler {
   private timer: NodeJS.Timeout | undefined;
@@ -15,6 +20,7 @@ export class OdooShBuildRefreshScheduler {
   constructor(private readonly deps: {
     refresh(environment: OdooDevopsEnvironment): Promise<unknown>;
     intervalMs?: number;
+    recordCycle?: (actionRunId: string, results: RefreshOutcome[]) => Promise<void>;
     notifyAuthFailure?: (input: { actionRunId: string; environments: OdooDevopsEnvironment[] }) => Promise<void>;
   }) {}
 
@@ -47,28 +53,38 @@ export class OdooShBuildRefreshScheduler {
 
   private async refreshAll(): Promise<void> {
     const actionRunId = randomUUID();
-    const authFailures = new Set<OdooDevopsEnvironment>();
-    await Promise.all(ENVIRONMENTS.map(async (environment) => {
+    const results = await Promise.all(ENVIRONMENTS.map(async (environment): Promise<RefreshOutcome> => {
       const context = { actionRunId, environment, layer: "server", module: "odoo-sh-build-refresh-scheduler" };
       try {
         await this.deps.refresh(environment);
         schedulerLogger.info({ ...context, stage: "server.refresh.completed" }, "ODOO_SH_BUILD_REFRESH_COMPLETED");
+        return { environment, status: "success" };
       } catch (error) {
         const authRequired = error instanceof OdooDevopsBranchesClientError && error.code === "ODOO_DEVOPS_AUTH_REQUIRED";
-        if (authRequired) authFailures.add(environment);
         // No raw upstream response, session or credentials in timer diagnostics.
         schedulerLogger.error({ ...context, stage: "server.refresh.failed", errorCode: authRequired ? "ODOO_DEVOPS_AUTH_REQUIRED" : "ODOO_SH_BUILD_REFRESH_FAILED" }, "ODOO_SH_BUILD_REFRESH_FAILED");
+        return { environment, status: authRequired ? "auth" : "failed" };
       }
     }));
-    if (authFailures.size && this.deps.notifyAuthFailure) {
+    const authFailures = results.filter((result) => result.status === "auth").map((result) => result.environment);
+    if (authFailures.length && this.deps.notifyAuthFailure) {
       try {
-        await this.deps.notifyAuthFailure({ actionRunId, environments: ENVIRONMENTS.filter((environment) => authFailures.has(environment)) });
+        await this.deps.notifyAuthFailure({ actionRunId, environments: authFailures });
       } catch {
         schedulerLogger.error({
           actionRunId, layer: "server", stage: "server.auth_notification.failed",
-          errorCode: "ODOO_DEVOPS_AUTH_NOTIFICATION_FAILED",
+          operation: "notifyAuthFailure", environments: authFailures, errorCode: "ODOO_DEVOPS_AUTH_NOTIFICATION_FAILED",
         }, "ODOO_DEVOPS_AUTH_NOTIFICATION_FAILED");
       }
+    }
+    try {
+      await this.deps.recordCycle?.(actionRunId, results);
+    } catch {
+      schedulerLogger.error({
+        actionRunId, layer: "server", stage: "server.sync_notification.failed",
+        operation: "recordRefreshCycle", environments: results.map((r) => r.environment),
+        errorCode: "ODOO_SH_SYNC_NOTIFICATION_FAILED",
+      }, "ODOO_SH_SYNC_NOTIFICATION_FAILED");
     }
   }
 }

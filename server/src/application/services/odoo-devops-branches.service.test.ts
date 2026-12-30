@@ -44,6 +44,19 @@ describe("OdooDevopsBranchesService", () => {
     expect(JSON.stringify(result)).not.toMatch(/connect_url|database_id|project_id/);
   });
 
+  it("omits unbuilt branches from PR builds and keeps a running build without a result", async () => {
+    const client = { listBranches: vi.fn(async (environment: string) => ({ ...snapshot, environment, total: 2, items: [
+      { ...snapshot.items[0], database_id: null, branch: "new", last_build_status: "", last_build_result: "" },
+      { ...snapshot.items[0], branch: "running", last_build_status: "testing", last_build_result: "" },
+    ] })) };
+    const service = new OdooDevopsBranchesService({ client, cache: createCache() });
+    const batch = await service.listBuildStatuses("mixed");
+    for (const entry of batch.environments) {
+      expect(entry.builds).toEqual([{ branch: "running", status: "testing", result: "" }]);
+    }
+    expect((await service.list("eu")).items).toHaveLength(2);
+  });
+
   it("waits for cold snapshots and merges concurrent batches into one refresh per environment", async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });

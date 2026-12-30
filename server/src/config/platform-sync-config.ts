@@ -51,6 +51,7 @@ const odooShTaskSchema = z.object({
   notificationEnvironments: z.array(z.enum(["eu", "uk", "us"])).default(["eu"]),
   intervalMinutes: z.number().int().min(1).max(1440).default(30),
   chatId: z.string().trim().min(1).default("oc_a50cf5c83845e52e007b0394ad3e4470"),
+  syncFailureThreshold: z.number().int().positive().default(3),
   authFailureNotification: z.object({
     enabled: z.boolean().default(false),
     chatId: z.string().trim().min(1).optional(),

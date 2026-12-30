@@ -1,3 +1,4 @@
+import { hasObservedBuild } from "../../domain/odoo-sh-builds.js";
 import { OdooDevopsBranchesClientError, type OdooDevopsBranchesClient, type OdooDevopsEnvironment } from "../../adapters/odoo-devops/odoo-devops-branches-client.js";
 import type { ApiCache } from "../../http/redis-cache.js";
 import { odooDevopsBranchesSnapshotSchema, type OdooDevopsBranchesSnapshot } from "../../modules/odoo-devops-branches/odoo-devops-branches.dto.js";
@@ -82,7 +83,7 @@ export class OdooDevopsBranchesService {
           environment,
           state: "ready" as const,
           stale,
-          builds: snapshot.items.map((item) => ({
+          builds: snapshot.items.filter((item) => hasObservedBuild(item.last_build_status, item.last_build_result)).map((item) => ({
             branch: item.branch,
             status: item.last_build_status,
             result: item.last_build_result,

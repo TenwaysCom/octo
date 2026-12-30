@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { sql, type Kysely, type Selectable } from "kysely";
+import type { OdooDevopsEnvironment } from "../odoo-devops/odoo-devops-branches-client.js";
 import { PostgresMessageOutboxStore, type OutgoingMessage } from "./message-outbox-store.js";
 import { getSharedDatabase } from "./database.js";
 import type { DatabaseSchema } from "./schema.js";
@@ -166,6 +167,38 @@ export class PostgresOdooShBuildStore {
 
   private get database(): Kysely<DatabaseSchema> {
     return this.db ?? getSharedDatabase();
+  }
+
+  /** Only failed regions have a row. A success ends the incident, including its deduplication window. */
+  async recordRefreshCycle({ deployment, failed, succeeded }: {
+    deployment: string;
+    failed: OdooDevopsEnvironment[];
+    succeeded: OdooDevopsEnvironment[];
+  }) {
+    return this.database.transaction().execute(async (tx) => {
+      if (succeeded.length) {
+        await tx.deleteFrom("odoo_sh_refresh_failures").where("deployment", "=", deployment)
+          .where("environment", "in", succeeded).execute();
+      }
+      if (!failed.length) return [];
+      return tx.insertInto("odoo_sh_refresh_failures").values(failed.map((environment) => ({
+        deployment, environment, incident_id: randomUUID(), failures: 1, queued: false,
+      }))).onConflict((oc) => oc.columns(["deployment", "environment"]).doUpdateSet({
+        failures: sql<number>`odoo_sh_refresh_failures.failures + 1`,
+      })).returningAll().execute();
+    });
+  }
+
+  async queueRefreshAlert(deployment: string, incidentIds: string[], message: OutgoingMessage): Promise<void> {
+    await this.database.transaction().execute(async (tx) => {
+      const current = await tx.selectFrom("odoo_sh_refresh_failures").select("incident_id")
+        .where("deployment", "=", deployment).where("incident_id", "in", incidentIds)
+        .where("queued", "=", false).forUpdate().execute();
+      if (current.length !== incidentIds.length) return;
+      await new PostgresMessageOutboxStore(tx).enqueue(message);
+      await tx.updateTable("odoo_sh_refresh_failures").set({ queued: true })
+        .where("deployment", "=", deployment).where("incident_id", "in", incidentIds).execute();
+    });
   }
 
   async hasBuildBaseline(environment: string, projectId: number): Promise<boolean> {
