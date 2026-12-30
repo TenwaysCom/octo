@@ -217,6 +217,38 @@ describe("ticket-kcs CLI", () => {
     expect(result).toEqual({ exitCode: 0, output: [draft], errors: [] });
   });
 
+  const finding = { kind: "fix", claim: "申请已完成", sources: ["M1"], problem: "只有请求", suggestion: "标为未验证" };
+  it.each([
+    ["audit", { decision: "pass", issues: [] }],
+    ["audit", { decision: "revise", issues: [finding] }],
+    ["audit", { decision: "manual", issues: [finding, { ...finding, kind: "manual" }] }],
+    ["revise", { markdown: "### 当前结果\n未验证（M1）。" }],
+  ] as const)("validates an independent %s completion", async (action, response) => {
+    const createJsonCompletion = vi.fn().mockResolvedValue({ content: JSON.stringify(response), model: "test" });
+    const result = await invoke([action], { createCompletionClient: () => ({ createJsonCompletion }) });
+    expect(result).toEqual({ exitCode: 0, output: [response], errors: [] });
+    expect(createJsonCompletion).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["audit", { decision: "pass", issues: [finding] }],
+    ["audit", { decision: "revise", issues: [] }],
+    ["audit", { decision: "manual", issues: [finding] }],
+    ["audit", { decision: "revise", issues: [{ ...finding, sources: ["M0"] }] }],
+    ["audit", { decision: "revise", issues: [{ ...finding, sources: [] }] }],
+    ["audit", { record: true, markdown: "text" }],
+    ["revise", { record: true, markdown: "text" }],
+    ["revise", { markdown: " " }],
+    ["revise", { markdown: "x".repeat(16001) }],
+  ] as const)("rejects invalid %s results without exposing content", async (action, response) => {
+    const content = JSON.stringify(response);
+    const result = await invoke([action], {
+      createCompletionClient: () => ({ createJsonCompletion: async () => ({ content, model: "test" }) }),
+    });
+    expect(result).toMatchObject({ exitCode: 1, output: [], errors: [expect.stringContaining("ticket-kcs failed")] });
+    expect(result.errors.join("")).not.toContain(content);
+  });
+
   it.each([
     { record: false },
     { record: false, reason: "只有导出请求，缺少交付回执。" },
