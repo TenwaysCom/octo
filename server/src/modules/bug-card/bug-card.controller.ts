@@ -88,7 +88,7 @@ export function createBugCardController(deps: {
   now?: () => string;
   /** The team's Ticket tables, read for every request so a removed table takes effect at once. */
   ticketTables?: () => Promise<Array<{ baseId: string; tableId: string }>>;
-  /** Writes the card into the Meegle Dev Description; never throws (see bug-card-meegle.service). */
+  /** Writes the card into the Meegle field Description2; never throws (see bug-card-meegle.service). */
   syncDevDescription?: (input: { ticket: { baseId: string; tableId: string; recordId: string }; masterUserId: string; force?: boolean; actionRunId?: string }) => Promise<DevDescriptionSyncResult>;
 } = {}) {
   const syncDevDescription = deps.syncDevDescription ?? ((input) => createDevDescriptionSync().syncTicket(input));

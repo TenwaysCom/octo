@@ -59,7 +59,7 @@ run("Bug card / real PostgreSQL acceptance", () => {
     await ensurePostgresSchema(db);
     await ensureBugCardSchema(db);
     store = new PostgresBugCardStore(db);
-    // The other tests do not look at Meegle; the Dev Description test builds its own controller with a fake client.
+    // The other tests do not look at Meegle; the Description2 test builds its own controller with a fake client.
     controller = createBugCardController({ store, now: () => NOW, ticketTables: async () => tables, syncDevDescription: async () => ({ status: "skipped", reason: "no_workitem" }),
       resolveSession: async (token) => (token && sessions[token]) as never ?? { ok: false, errorCode: "WEB_SESSION_REQUIRED", errorMessage: "请登录" } });
   }, 30_000);
@@ -206,13 +206,15 @@ run("Bug card / real PostgreSQL acceptance", () => {
     expect(found.viewer).toEqual({ isCreator: false, canReview: true });
   });
 
-  it("writes the card into Dev Description on save, keeps developer text, and recovers after a failure (AC3)", async () => {
+  it("writes the card into Description2 on save, keeps developer text, and recovers after a failure (AC3)", async () => {
     const t = ticket("devdesc");
     await syncTicket(t);
     const field = { value: "" };
     const client = {
-      getWorkitemDetails: vi.fn(async () => [{ id: "w-dd", fields: { fields: [{ field_key: "dev_description", field_value: field.value }] } }]),
-      updateWorkitem: vi.fn(async (_p: string, _t: string, _id: string, pairs: Array<{ fieldValue: string }>) => { field.value = pairs[0]!.fieldValue; return {}; }),
+      // The words without their signs are close enough here: only the text around the card is compared.
+      getWorkitemsWithRichText: vi.fn(async () => [{ id: "w-dd", fields: { multi_texts: [{ field_key: "dev_description",
+        field_value: { doc_text: field.value, is_empty: !field.value }, field_value_markdown: { markdown: field.value } }] } }]),
+      updateWorkitem: vi.fn(async (_p: string, _t: string, _id: string, pairs: Array<{ markdown: string }>) => { field.value = pairs[0]!.markdown; return {}; }),
     };
     const syncing = createBugCardController({ store, now: () => NOW, ticketTables: async () => tables, syncDevDescription: (input) => createDevDescriptionSync({
       store, createClient: async () => client as never, fieldKeyForType: () => "dev_description", now: () => NOW }).syncTicket(input),

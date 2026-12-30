@@ -66,7 +66,7 @@ const issueTypeMappingSchema = z.object({
   workitemTypeKey: z.string().min(1),
   templateId: z.string().min(1),
   urlSlug: z.string().min(1).optional(),
-  /** Meegle field key of the "Dev Description" field that receives the Bug card (Issue #43 Q15). */
+  /** Meegle field key of the rich-text field that receives the Bug card: "Description2" (Issue #43 Q15, C54, C59). */
   devDescriptionField: z.string().min(1).optional(),
   fieldMappings: z.array(fieldMappingSchema).default([]),
 });
@@ -145,9 +145,11 @@ export function getFieldMappingsForType(
   return mapping.fieldMappings;
 }
 
-/** Dev Description field key for a workitem type: the config first, then MEEGLE_DEV_DESCRIPTION_FIELD_KEY. */
+/**
+ * Key of the field that receives the Bug card ("Description2") for a workitem type. Only the config names it: a second place, such as
+ * a server's old MEEGLE_DEV_DESCRIPTION_FIELD_KEY, would send the card into the developers' "Dev Description" when the config is not read.
+ */
 export function getDevDescriptionFieldKey(workitemTypeKey: string, config = loadLarkBaseWorkflowConfig()): string | undefined {
   const typeKey = toMeegleWorkitemTypeKey(workitemTypeKey);
-  const configured = config?.issueTypeMappings.find((mapping) => toMeegleWorkitemTypeKey(mapping.workitemTypeKey) === typeKey)?.devDescriptionField;
-  return configured || process.env.MEEGLE_DEV_DESCRIPTION_FIELD_KEY?.trim() || undefined;
+  return config?.issueTypeMappings.find((mapping) => toMeegleWorkitemTypeKey(mapping.workitemTypeKey) === typeKey)?.devDescriptionField;
 }

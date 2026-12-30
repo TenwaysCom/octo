@@ -194,6 +194,7 @@
       "workitemTypeKey": "6932e40429d1cd8aac635c82",
       "templateId": "645025",
       "urlSlug": "production_bug",
+      "devDescriptionField": "field_be6530",
       "fieldMappings": [
         {
           "larkField": "Issue Description",

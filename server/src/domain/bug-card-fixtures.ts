@@ -34,6 +34,25 @@ export const leanBugCard = {
   missing: [{ what: "需要确认 EMTC 正确的默认承运方式，用来确定预期结果。", owner: "仓库运营", status: "open" }],
 }
 
+/** The shape since C47-C57: a conclusion, a premise, code roles, and a fix made of changes with a table. */
+export const structuredBugCard = {
+  ...leanBugCard,
+  conclusion: "登录时下载了用不到的大型库。建议先改为按需加载。",
+  repro: { preconditions: "较慢的网络，清空浏览器缓存", steps: ["打开 Odoo 并登录", "页面一直空白"] },
+  codeLocations: [
+    { role: "cause", kind: "third_party", path: "ks_dashboard_ninja/__manifest__.py", method: "assets", note: "声明图表库" },
+    { role: "change", kind: "custom", path: "tw_assets_lazy/__manifest__.py", note: "在这里移出登录包" },
+  ],
+  fix: {
+    approach: "登录时只加载必需内容，不改厂商源码。",
+    changes: [
+      { title: "Dashboard Ninja", current: "图表库随登录包下载", how: "分开加载：", table: { columns: ["内容", "什么时候加载", "具体做法"], rows: [["图表库", "进入仪表盘时", "加载完再创建图表"], ["打印库", "", "a|b"]] }, caution: "先确认导出用的是哪个文件", verify: "登录时不再下载图表库" },
+      { title: "x2 审批", how: "LogicFlow 放进独立资源包" },
+    ],
+    order: ["打印库", "图表库"], acceptance: "对比修改前后的 JS 传输量", later: "体积较小的模块",
+  },
+};
+
 /** The smallest card that saves: only the Ticket text, a low confidence, and the gaps listed. */
 export const minimalBugCard = {
   summary: "发货单数量比订单少 1",

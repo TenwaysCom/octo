@@ -1197,14 +1197,14 @@ describe("lark-base-workflow.service", () => {
       expect(bugCardStore.linkMeegle.mock.calls[0]![1]).not.toHaveProperty("syncedRevision");
     });
 
-    it("writes the card to Dev Description right after linking it, for the creating user", async () => {
+    it("writes the card to Description2 right after linking it, for the creating user", async () => {
       prepare(makeRecord("Production Bug"));
       await executeLarkBaseWorkflow(request, deps);
       expect(deps.syncBugCard).toHaveBeenCalledTimes(1);
       expect(deps.syncBugCard).toHaveBeenCalledWith({ ticket: { baseId: "base_123", tableId: "tbl_456", recordId: "rec_123" }, masterUserId: "usr_xxx", actionRunId: "run_link" });
     });
 
-    it("creates the workitem even when the Dev Description write throws, and skips it when there is no card or no link", async () => {
+    it("creates the workitem even when the Description2 write throws, and skips it when there is no card or no link", async () => {
       vi.mocked(deps.syncBugCard).mockRejectedValueOnce(new Error("meegle down"));
       prepare(makeRecord("Production Bug"));
       expect(await executeLarkBaseWorkflow(request, deps)).toMatchObject({ ok: true, workitemId: "wi_bug" });
